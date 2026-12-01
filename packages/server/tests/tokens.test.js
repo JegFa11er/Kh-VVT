@@ -151,6 +151,86 @@ test("createToken stores an actor-linked token on the scene canvas", function ()
   assert.equal(session.combatLog.length, 0);
 });
 
+test("scene canvas preserves elevation and hidden flags on tokens", function () {
+  const session = new EncounterSession({ id: "tokens-elevation" });
+  const scene = session.createDirectoryEntry("scenes", { name: "Небо" });
+  const actor = session.createDirectoryEntry("actors", {
+    name: "Летун",
+    actorType: "character",
+  });
+  session.activateScene(scene.id);
+
+  const created = session.createToken({
+    actorId: actor.id,
+    sceneId: scene.id,
+    x: 2,
+    y: 3,
+    elevation: 15,
+    hidden: true,
+  });
+  assert.equal(created.elevation, 15);
+  assert.equal(created.hidden, true);
+
+  const canvas = session.getSceneCanvas(scene.id);
+  session.updateSceneCanvas(
+    scene.id,
+    {
+      ...canvas,
+      tokens: [
+        {
+          id: "token-flying",
+          actorId: actor.id,
+          gridX: 1,
+          gridY: 2,
+          elevation: 15,
+          hidden: true,
+        },
+        {
+          id: "token-ground",
+          actorId: actor.id,
+          gridX: 3,
+          gridY: 4,
+        },
+        {
+          id: "token-burrow",
+          combatantId: "combatant-1",
+          gridX: 5,
+          gridY: 6,
+          elevation: -10,
+          hidden: false,
+        },
+      ],
+    },
+    "gm-1",
+  );
+
+  const saved = session.getSceneCanvas(scene.id);
+  assert.equal(saved.tokens.length, 3);
+  assert.equal(saved.tokens[0].elevation, 15);
+  assert.equal(saved.tokens[0].hidden, true);
+  assert.equal(saved.tokens[1].elevation, 0);
+  assert.equal(saved.tokens[1].hidden, false);
+  assert.equal(saved.tokens[2].elevation, -10);
+  assert.equal(saved.tokens[2].hidden, false);
+
+  const sceneEntry = session
+    .getDirectories()
+    .scenes.entries.find(function (entry) {
+      return entry.id === scene.id;
+    });
+  assert.equal(sceneEntry.tokens[0].elevation, 15);
+  assert.equal(sceneEntry.tokens[0].hidden, true);
+
+  const defaultToken = session.createToken({
+    actorId: actor.id,
+    sceneId: scene.id,
+    x: 7,
+    y: 8,
+  });
+  assert.equal(defaultToken.elevation, 0);
+  assert.equal(defaultToken.hidden, false);
+});
+
 test("createToken snaps hostile coordinates and targets the base scene", function () {
   const session = new EncounterSession({ id: "tokens-base" });
   const actor = session.createDirectoryEntry("actors", { name: "Нпс", actorType: "npc" });

@@ -1,6 +1,6 @@
 import { Assets, Container, Graphics, Sprite } from "pixi.js";
 
-const DEFAULT_BACKGROUND_COLOR = "#12151c";
+const DEFAULT_BACKGROUND_COLOR = "#0b0d11";
 
 /** Normalize a user-supplied HEX colour, falling back to the stock dark tone. */
 export function normalizeBackgroundColor(value) {
@@ -12,10 +12,9 @@ export function normalizeBackgroundColor(value) {
 /**
  * Step 6.3: scene background layer.
  *
- * The map image (if any) is drawn as a `PIXI.Sprite` at world `(0, 0)`. Without
- * an image the layer paints the grid-sized map rectangle with the configured
- * colour, while the renderer's own background colour covers everything outside
- * the map.
+ * The map image is scaled to the configured scene dimensions. A scene's padding
+ * expands the background-colour margin around that image, while the map itself
+ * remains anchored at world `(0, 0)` for token/grid coordinate compatibility.
  */
 export class BackgroundLayer extends Container {
   constructor(options = {}) {
@@ -25,8 +24,11 @@ export class BackgroundLayer extends Container {
     this.gridSize = Math.max(20, Number(options.gridSize) || 100);
     this.cols = Math.max(1, Number(options.cols) || 24);
     this.rows = Math.max(1, Number(options.rows) || 16);
-    this.mapWidth = this.cols * this.gridSize;
-    this.mapHeight = this.rows * this.gridSize;
+    this.sceneWidth = Math.max(200, Number(options.width) || this.cols * this.gridSize);
+    this.sceneHeight = Math.max(200, Number(options.height) || this.rows * this.gridSize);
+    this.padding = Math.max(0, Math.min(0.5, Number(options.padding) || 0));
+    this.mapWidth = this.sceneWidth;
+    this.mapHeight = this.sceneHeight;
     this.backgroundColor = normalizeBackgroundColor(options.backgroundColor);
 
     this._sprite = null;
@@ -44,10 +46,26 @@ export class BackgroundLayer extends Container {
     this.cols = Math.max(1, Number(cols) || this.cols);
     this.rows = Math.max(1, Number(rows) || this.rows);
     if (!this._sprite) {
-      this.mapWidth = this.cols * this.gridSize;
-      this.mapHeight = this.rows * this.gridSize;
+      this.sceneWidth = this.cols * this.gridSize;
+      this.sceneHeight = this.rows * this.gridSize;
+      this.mapWidth = this.sceneWidth;
+      this.mapHeight = this.sceneHeight;
       this._drawFill();
     }
+  }
+
+  setSceneDimensions(width, height, padding = this.padding) {
+    this.sceneWidth = Math.max(200, Number(width) || this.sceneWidth);
+    this.sceneHeight = Math.max(200, Number(height) || this.sceneHeight);
+    this.padding = Math.max(0, Math.min(0.5, Number(padding) || 0));
+    this.mapWidth = this.sceneWidth;
+    this.mapHeight = this.sceneHeight;
+    if (this._sprite) {
+      this._sprite.position.set(0, 0);
+      this._sprite.width = this.sceneWidth;
+      this._sprite.height = this.sceneHeight;
+    }
+    this._drawFill();
   }
 
   setBackgroundColor(value) {
@@ -67,8 +85,8 @@ export class BackgroundLayer extends Container {
 
     if (nextUrl === "") {
       this._clearSprite();
-      this.mapWidth = this.cols * this.gridSize;
-      this.mapHeight = this.rows * this.gridSize;
+      this.mapWidth = this.sceneWidth;
+      this.mapHeight = this.sceneHeight;
       this._drawFill();
       return null;
     }
@@ -83,13 +101,18 @@ export class BackgroundLayer extends Container {
       this._clearSprite(this._imageUrl !== nextUrl);
       const sprite = new Sprite(texture);
       sprite.position.set(0, 0);
+      sprite.width = this.sceneWidth;
+      sprite.height = this.sceneHeight;
       this._sprite = sprite;
       this._imageUrl = nextUrl;
-      this.mapWidth = Math.max(1, Number(texture.width) || 1);
-      this.mapHeight = Math.max(1, Number(texture.height) || 1);
+      this.mapWidth = this.sceneWidth;
+      this.mapHeight = this.sceneHeight;
       this.addChild(sprite);
       this._drawFill();
-      return { width: this.mapWidth, height: this.mapHeight };
+      return {
+        width: Math.max(1, Number(texture.width) || 1),
+        height: Math.max(1, Number(texture.height) || 1),
+      };
     } catch (error) {
       if (generation === this._generation) {
         console.warn("[pf2e] failed to load scene background", error);
@@ -104,8 +127,8 @@ export class BackgroundLayer extends Container {
   clear() {
     this._generation += 1;
     this._clearSprite();
-    this.mapWidth = this.cols * this.gridSize;
-    this.mapHeight = this.rows * this.gridSize;
+    this.mapWidth = this.sceneWidth;
+    this.mapHeight = this.sceneHeight;
     this._drawFill();
   }
 
@@ -128,8 +151,10 @@ export class BackgroundLayer extends Container {
 
   _drawFill() {
     this.fill.clear();
+    const padX = this.sceneWidth * this.padding;
+    const padY = this.sceneHeight * this.padding;
     this.fill
-      .rect(0, 0, this.mapWidth, this.mapHeight)
+      .rect(-padX, -padY, this.sceneWidth + padX * 2, this.sceneHeight + padY * 2)
       .fill({ color: this.backgroundColor, alpha: this._sprite ? 0 : 1 });
   }
 }

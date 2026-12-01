@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "./i18n.js";
 import PlayerConfigModal from "./PlayerConfigModal.jsx";
 import { useStore } from "./StoreContext.jsx";
+import UiIcon from "./icons/UiIcon.jsx";
 
 const ROLE_LABEL_KEYS = {
   gm: ["PF2E.Platform.Players.RoleGm", "Game Master"],
@@ -150,7 +151,7 @@ export default function PlayerList() {
             onClick={handleConfigure}
           >
             <span className="context-menu__icon" aria-hidden="true">
-              👤
+              <UiIcon name="user" size={15} />
             </span>
             {t("PF2E.Platform.Players.Configure", "Configure participant")}
           </button>

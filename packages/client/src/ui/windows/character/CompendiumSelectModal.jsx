@@ -1,13 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 
-const PLACEHOLDER_IMAGE = "/assets/ui/item-placeholder.svg";
-
-function imageSrc(path) {
-  return typeof path === "string" && path.trim() !== ""
-    ? path
-    : PLACEHOLDER_IMAGE;
-}
+import { formatMessage, useTranslation } from "../../i18n.js";
+import { handleIconError, resolveIconPath } from "../../icon-resolver.js";
+import UiIcon from "../../icons/UiIcon.jsx";
 
 function sourceLabel(entry) {
   const source = entry && entry.source;
@@ -184,6 +180,7 @@ export default function CompendiumSelectModal({
     return () => controller.abort();
   }, [category, debouncedSearch, filterKey]);
 
+  const { t } = useTranslation();
   const heading = useMemo(
     () => (title ? title : category),
     [title, category],
@@ -203,16 +200,25 @@ export default function CompendiumSelectModal({
         className="modal-window pf2e-select-modal"
         role="dialog"
         aria-modal="true"
-        aria-label={"Выбор: " + heading}
+        aria-label={formatMessage(
+          t("PF2E.Platform.Sheet.Select", "Select: {name}"),
+          { name: heading },
+        )}
       >
         <header className="modal-window__header">
-          <h2 className="modal-window__title">🔍 Выбор: {heading}</h2>
+          <h2 className="modal-window__title">
+            <UiIcon name="search" size={14} />{" "}
+            {formatMessage(
+              t("PF2E.Platform.Sheet.Select", "Select: {name}"),
+              { name: heading },
+            )}
+          </h2>
           <button
             type="button"
             className="ui-window__close"
             onClick={onClose}
-            title="Закрыть"
-            aria-label="Закрыть"
+            title={t("PF2E.Platform.Sheet.CloseDialog", "Close")}
+            aria-label={t("PF2E.Platform.Sheet.CloseDialog", "Close")}
           >
             ×
           </button>
@@ -224,21 +230,26 @@ export default function CompendiumSelectModal({
             type="search"
             autoFocus
             value={search}
-            placeholder="Поиск по названию…"
+            placeholder={t(
+              "PF2E.Platform.Sheet.SearchByName",
+              "Search by name…",
+            )}
             onChange={(event) => setSearch(event.target.value)}
           />
         </div>
 
         <div className="pf2e-select-modal__body">
           {loading ? (
-            <div className="pf2e-select-modal__state">Загрузка…</div>
+            <div className="pf2e-select-modal__state">
+              {t("PF2E.Platform.Sheet.Loading", "Loading…")}
+            </div>
           ) : error ? (
             <div className="pf2e-select-modal__state pf2e-select-modal__state--error">
               {error}
             </div>
           ) : entries.length === 0 ? (
             <div className="pf2e-select-modal__state">
-              Ничего не найдено.
+              {t("PF2E.Platform.Sheet.NothingFound", "Nothing found.")}
             </div>
           ) : (
             <ul className="pf2e-select-list">
@@ -254,24 +265,34 @@ export default function CompendiumSelectModal({
                   >
                     <img
                       className="pf2e-select-row__icon"
-                      src={imageSrc(entry.img)}
+                      src={resolveIconPath(entry.img, {
+                        type: entry.type,
+                        traits: entry.traits,
+                      })}
                       alt=""
                       loading="lazy"
                       draggable={false}
-                      onError={(event) => {
-                        event.currentTarget.src = PLACEHOLDER_IMAGE;
-                      }}
+                      onError={handleIconError}
                     />
                     <span className="pf2e-select-row__body">
                       <span className="pf2e-select-row__name">{entry.name}</span>
                       <span className="pf2e-select-row__meta">
                         {sourceLabel(entry)}
                         {typeof entry.level === "number"
-                          ? " · ур. " + entry.level
+                          ? formatMessage(
+                              t(
+                                "PF2E.Platform.Compendium.CardLevel",
+                                "lvl",
+                              ),
+                            ) +
+                            " " +
+                            entry.level
                           : ""}
                       </span>
                     </span>
-                    <span className="pf2e-select-row__choose">Выбрать</span>
+                    <span className="pf2e-select-row__choose">
+                      {t("PF2E.Platform.Sheet.Choose", "Choose")}
+                    </span>
                   </button>
                 </li>
               ))}
@@ -281,7 +302,7 @@ export default function CompendiumSelectModal({
 
         <footer className="modal-window__footer">
           <button type="button" className="ui-button" onClick={onClose}>
-            Отмена
+            {t("PF2E.Platform.Sheet.Cancel", "Cancel")}
           </button>
         </footer>
       </section>

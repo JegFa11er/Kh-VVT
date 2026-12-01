@@ -122,6 +122,150 @@ test("chat cards persist the validated spell payload and stay hidden on blind me
   assert.equal(seenByAuthor.card.dc, 18);
 });
 
+test("damage rolls attach typed metadata and Basic Save card flags", function () {
+  const session = new EncounterSession({ id: "chat-damage-metadata" });
+  session.addMember({ id: "gm-1", role: "gm" });
+  session.addMember({ id: "player-1", role: "player" });
+
+  const message = session.addChatMessage("player-1", {
+    text: "/r 6d6 огонь",
+    visibility: "public",
+    card: {
+      type: "spell-card",
+      name: "Огненный шар",
+      dc: 22,
+      saveType: "reflex",
+      basicSave: true,
+      damageFormula: "6d6 fire",
+      damageType: "fire",
+      damageTraits: ["magical", "fire", "magical"],
+      description: "Взрыв огня.",
+    },
+  });
+
+  assert.equal(message.card.basicSave, true);
+  assert.equal(message.card.damageType, "fire");
+  assert.deepEqual(message.card.damageTraits, ["magical", "fire"]);
+  assert.deepEqual(message.save, {
+    type: "reflex",
+    basic: true,
+    dc: 22,
+  });
+  assert.equal(message.damage.total, message.dice.total);
+  assert.equal(message.damage.type, "fire");
+  assert.deepEqual(message.damage.traits, ["magical", "fire"]);
+
+  const invalid = session.addChatMessage("player-1", {
+    text: "плохая карточка",
+    card: {
+      type: "spell-card",
+      dc: 10,
+      saveType: "reflex",
+      damageType: "Not A Slug",
+      damageTraits: "fire",
+    },
+  });
+  assert.equal(invalid.card.damageType, null);
+  assert.deepEqual(invalid.card.damageTraits, []);
+});
+
+test("a Basic Save request rolls the d20 and grades every target", function () {
+  const session = new EncounterSession({ id: "chat-basic-save" });
+  session.addMember({ id: "gm-1", role: "gm" });
+  session.addMember({ id: "player-1", role: "player" });
+
+  const message = session.addChatMessage("player-1", {
+    text: "Огненный шар — спасброски",
+    visibility: "public",
+    card: {
+      type: "spell-card",
+      name: "Огненный шар",
+      dc: 20,
+      saveType: "reflex",
+      basicSave: true,
+      damageFormula: "4d6 fire",
+      damageType: "fire",
+      damageTraits: ["magical"],
+    },
+    roll: {
+      kind: "save",
+      saveType: "reflex",
+      dc: 20,
+      basic: true,
+      targets: [
+        { tokenId: "token-1", actorId: "actor-1", name: "Гоблин", modifier: 4 },
+        { tokenId: "token-2", actorId: "actor-2", name: "Огр", modifier: -2 },
+      ],
+    },
+  });
+
+  assert.equal(message.rollData.type, "save");
+  assert.equal(message.rollData.basic, true);
+  assert.equal(message.rollData.saveType, "reflex");
+  assert.equal(message.rollData.dc, 20);
+  assert.equal(message.rollData.damage.type, "fire");
+  assert.ok(message.rollData.damage.total >= 4 && message.rollData.damage.total <= 24);
+  assert.equal(message.rollData.targets.length, 2);
+  assert.equal(message.damage, null, "save results carry their own damage card");
+
+  const DamageApplication = require("@pf2e/core").Rules.DamageApplication;
+  for (const target of message.rollData.targets) {
+    const expected = DamageApplication.resolveBasicSave({
+      d20: target.d20,
+      total: target.total,
+      dc: 20,
+      rawDamage: message.rollData.damage.total,
+    });
+    assert.equal(target.total, target.d20 + target.modifier);
+    assert.equal(target.degree, expected.degree);
+    assert.equal(target.outcomeKey, expected.outcomeKey);
+    assert.equal(target.multiplier, expected.multiplier);
+    assert.equal(target.scaledDamage, expected.scaledDamage);
+  }
+
+  const noTargets = session.addChatMessage("player-1", {
+    text: "без целей",
+    card: { type: "spell-card", dc: 20, saveType: "will" },
+    roll: { kind: "save", saveType: "will", dc: 20, targets: [] },
+  });
+  assert.equal(noTargets.rollData, null);
+});
+
+test("blind Basic Save results hide the rolls and the damage", function () {
+  const session = new EncounterSession({ id: "chat-blind-save" });
+  session.addMember({ id: "gm-1", role: "gm" });
+  session.addMember({ id: "player-1", role: "player" });
+  session.addMember({ id: "player-2", role: "player" });
+
+  const message = session.addChatMessage("player-1", {
+    text: "тайный спасбросок",
+    visibility: "blind",
+    card: {
+      type: "spell-card",
+      dc: 18,
+      saveType: "will",
+      basicSave: true,
+      damageFormula: "2d6 mental",
+      damageType: "mental",
+    },
+    roll: {
+      kind: "save",
+      targets: [{ tokenId: "token-1", name: "Цель", modifier: 3 }],
+    },
+  });
+
+  const otherView = session
+    .getChatLogFor({ id: "player-2", role: "player" })
+    .find(function (entry) {
+      return entry.id === message.id;
+    });
+  assert.equal(otherView.hidden, true);
+  assert.equal(otherView.rollData, null);
+  assert.equal(otherView.damage, null);
+  assert.equal(otherView.save, null);
+  assert.equal(otherView.card, null);
+});
+
 test("chat visibility is filtered per viewer (gm / blind / self)", function () {
   const session = new EncounterSession({ id: "chat-visibility" });
   session.addMember({ id: "gm-1", role: "gm" });

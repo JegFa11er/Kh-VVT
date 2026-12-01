@@ -9,6 +9,7 @@
 
 export const CONFIRM_EVENT = "pf2e:confirm-request";
 export const PROMPT_EVENT = "pf2e:prompt-request";
+export const SURFACE_EVENT = "pf2e:surface-request";
 export const CANVAS_TEXT_EVENT = "pf2e:canvas-text-request";
 export const TOKEN_HUD_EVENT = "pf2e:token-hud-open";
 export const OPEN_ACTOR_SHEET_EVENT = "pf2e:open-actor-sheet";
@@ -82,6 +83,45 @@ export function promptText(options = {}) {
           placeholder: normalized.placeholder || "",
           inputType: normalized.inputType === "number" ? "number" : "text",
           confirmLabel: normalized.confirmLabel || "ОК",
+          cancelLabel: normalized.cancelLabel || "Отмена",
+          resolve,
+        },
+      }),
+    );
+  });
+}
+
+/**
+ * Step 6.9: hazardous-surface editor. Returns `{ formula, damageType }` or
+ * `null` when the dialog is cancelled. The dialog is a real React surface, so
+ * canvas modules never touch `window.prompt`.
+ *
+ * @param {{title?:string,message?:string,formula?:string,damageType?:string,surfaceType?:string}} options
+ * @returns {Promise<{formula:string,damageType:string}|null>}
+ */
+export function promptSurfaceDamage(options = {}) {
+  const normalized = typeof options === "string" ? { message: options } : options;
+  if (!canDispatch()) {
+    return Promise.resolve(null);
+  }
+  return new Promise((resolve) => {
+    window.dispatchEvent(
+      new CustomEvent(SURFACE_EVENT, {
+        detail: {
+          id: nextId("surface"),
+          title: normalized.title || "Поверхность",
+          message: normalized.message || "",
+          formula:
+            typeof normalized.formula === "string" ? normalized.formula : "",
+          damageType:
+            typeof normalized.damageType === "string"
+              ? normalized.damageType
+              : "fire",
+          surfaceType:
+            typeof normalized.surfaceType === "string"
+              ? normalized.surfaceType
+              : "hazardous",
+          confirmLabel: normalized.confirmLabel || "Сохранить",
           cancelLabel: normalized.cancelLabel || "Отмена",
           resolve,
         },

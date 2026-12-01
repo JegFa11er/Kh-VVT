@@ -2,6 +2,13 @@ import { useEffect, useMemo, useState } from "react";
 
 import { formatMessage, useTranslation } from "./i18n.js";
 import { useStore } from "./StoreContext.jsx";
+import UiIcon from "./icons/UiIcon.jsx";
+import {
+  DAMAGE_TYPES,
+  DEFAULT_DAMAGE_TYPE,
+  damageTypeColor,
+  damageTypeLabel,
+} from "./damage-types.js";
 
 /**
  * Left-hand scene controls, modelled after Foundry VTT's toolbar.
@@ -49,10 +56,18 @@ const DARKNESS_LEVELS = [
 const DICE_TYPES = [2, 4, 6, 8, 10, 12, 20, 100];
 const DICE_COUNTS = [2, 3, 4, 5, 6, 7, 8];
 
+const TEMPLATE_DISTANCE_OPTIONS = [15, 20, 30, 60];
+const TEMPLATE_DEFAULT_FEET = {
+  burst: 20,
+  emanation: 15,
+  cone: 15,
+  line: 30,
+};
+
 const CATEGORIES = [
   {
     id: "token",
-    icon: "👤",
+    icon: "user",
     titleKey: "PF2E.Platform.Toolbar.Category.Token",
     titleFallback: "Tokens",
     descriptionKey: "PF2E.Platform.Toolbar.Category.TokenDesc",
@@ -60,7 +75,7 @@ const CATEGORIES = [
     tools: [
       {
         id: "select",
-        icon: "🔲",
+        icon: "square",
         nameKey: "PF2E.Platform.Toolbar.Tool.SelectTokens",
         nameFallback: "Select Tokens",
         descriptionKey: "PF2E.Platform.Toolbar.Tool.SelectTokensDesc",
@@ -68,7 +83,7 @@ const CATEGORIES = [
       },
       {
         id: "ruler",
-        icon: "📐",
+        icon: "ruler",
         nameKey: "PF2E.Platform.Toolbar.Tool.Ruler",
         nameFallback: "Measure Distance",
         descriptionKey: "PF2E.Platform.Toolbar.Tool.RulerDesc",
@@ -79,7 +94,7 @@ const CATEGORIES = [
   },
   {
     id: "draw",
-    icon: "✏️",
+    icon: "brush",
     titleKey: "PF2E.Platform.Toolbar.Category.Draw",
     titleFallback: "Drawing",
     descriptionKey: "PF2E.Platform.Toolbar.Category.DrawDesc",
@@ -88,7 +103,7 @@ const CATEGORIES = [
     tools: [
       {
         id: "select",
-        icon: "🔲",
+        icon: "square",
         nameKey: "PF2E.Platform.Toolbar.Tool.SelectDrawings",
         nameFallback: "Select Drawings",
         descriptionKey: "PF2E.Platform.Toolbar.Tool.SelectDrawingsDesc",
@@ -96,7 +111,7 @@ const CATEGORIES = [
       },
       {
         id: "rect",
-        icon: "▭",
+        icon: "square",
         nameKey: "PF2E.Platform.Toolbar.Tool.Rect",
         nameFallback: "Rectangle",
         descriptionKey: "PF2E.Platform.Toolbar.Tool.RectDesc",
@@ -104,7 +119,7 @@ const CATEGORIES = [
       },
       {
         id: "ellipse",
-        icon: "⬭",
+        icon: "circle",
         nameKey: "PF2E.Platform.Toolbar.Tool.Ellipse",
         nameFallback: "Ellipse",
         descriptionKey: "PF2E.Platform.Toolbar.Tool.EllipseDesc",
@@ -112,7 +127,7 @@ const CATEGORIES = [
       },
       {
         id: "polygon",
-        icon: "⬡",
+        icon: "triangle",
         nameKey: "PF2E.Platform.Toolbar.Tool.Polygon",
         nameFallback: "Polygon",
         descriptionKey: "PF2E.Platform.Toolbar.Tool.PolygonDesc",
@@ -121,7 +136,7 @@ const CATEGORIES = [
       },
       {
         id: "freehand",
-        icon: "〰️",
+        icon: "brush",
         nameKey: "PF2E.Platform.Toolbar.Tool.Freehand",
         nameFallback: "Freehand",
         descriptionKey: "PF2E.Platform.Toolbar.Tool.FreehandDesc",
@@ -130,7 +145,7 @@ const CATEGORIES = [
       },
       {
         id: "text",
-        icon: "🅰️",
+        icon: "file",
         nameKey: "PF2E.Platform.Toolbar.Tool.Text",
         nameFallback: "Text",
         descriptionKey: "PF2E.Platform.Toolbar.Tool.TextDesc",
@@ -138,7 +153,7 @@ const CATEGORIES = [
       },
       {
         id: "color",
-        icon: "🎨",
+        icon: "brush",
         nameKey: "PF2E.Platform.Toolbar.Tool.Palette",
         nameFallback: "Palette",
         descriptionKey: "PF2E.Platform.Toolbar.Tool.PaletteDesc",
@@ -148,7 +163,7 @@ const CATEGORIES = [
       },
       {
         id: "clear",
-        icon: "🗑️",
+        icon: "trash",
         nameKey: "PF2E.Platform.Toolbar.Tool.ClearDrawings",
         nameFallback: "Clear Drawings",
         descriptionKey: "PF2E.Platform.Toolbar.Tool.ClearDrawingsDesc",
@@ -159,7 +174,7 @@ const CATEGORIES = [
   },
   {
     id: "wall",
-    icon: "🧱",
+    icon: "boxes",
     titleKey: "PF2E.Platform.Toolbar.Category.Wall",
     titleFallback: "Walls",
     descriptionKey: "PF2E.Platform.Toolbar.Category.WallDesc",
@@ -168,7 +183,7 @@ const CATEGORIES = [
     tools: [
       {
         id: "select",
-        icon: "🔲",
+        icon: "square",
         nameKey: "PF2E.Platform.Toolbar.Tool.SelectWalls",
         nameFallback: "Select Walls",
         descriptionKey: "PF2E.Platform.Toolbar.Tool.SelectWallsDesc",
@@ -176,7 +191,7 @@ const CATEGORIES = [
       },
       {
         id: "normal",
-        icon: "☰",
+        icon: "minus",
         nameKey: "PF2E.Platform.Toolbar.Tool.NormalWall",
         nameFallback: "Normal Wall",
         descriptionKey: "PF2E.Platform.Toolbar.Tool.NormalWallDesc",
@@ -184,7 +199,7 @@ const CATEGORIES = [
       },
       {
         id: "terrain",
-        icon: "▲",
+        icon: "triangle",
         nameKey: "PF2E.Platform.Toolbar.Tool.TerrainWall",
         nameFallback: "Terrain Wall",
         descriptionKey: "PF2E.Platform.Toolbar.Tool.TerrainWallDesc",
@@ -193,7 +208,7 @@ const CATEGORIES = [
       },
       {
         id: "invisible",
-        icon: "👁️‍🗨️",
+        icon: "eye-off",
         nameKey: "PF2E.Platform.Toolbar.Tool.InvisibleWall",
         nameFallback: "Invisible Wall",
         descriptionKey: "PF2E.Platform.Toolbar.Tool.InvisibleWallDesc",
@@ -202,7 +217,7 @@ const CATEGORIES = [
       },
       {
         id: "ethereal",
-        icon: "🎭",
+        icon: "cloud",
         nameKey: "PF2E.Platform.Toolbar.Tool.EtherealWall",
         nameFallback: "Ethereal Wall",
         descriptionKey: "PF2E.Platform.Toolbar.Tool.EtherealWallDesc",
@@ -211,7 +226,7 @@ const CATEGORIES = [
       },
       {
         id: "door",
-        icon: "🚪",
+        icon: "door",
         nameKey: "PF2E.Platform.Toolbar.Tool.Door",
         nameFallback: "Door",
         descriptionKey: "PF2E.Platform.Toolbar.Tool.DoorDesc",
@@ -220,7 +235,7 @@ const CATEGORIES = [
       },
       {
         id: "secret",
-        icon: "🕵️",
+        icon: "lock",
         nameKey: "PF2E.Platform.Toolbar.Tool.SecretDoor",
         nameFallback: "Secret Door",
         descriptionKey: "PF2E.Platform.Toolbar.Tool.SecretDoorDesc",
@@ -229,7 +244,7 @@ const CATEGORIES = [
       },
       {
         id: "clear",
-        icon: "🗑️",
+        icon: "trash",
         nameKey: "PF2E.Platform.Toolbar.Tool.ClearWalls",
         nameFallback: "Delete All Walls",
         descriptionKey: "PF2E.Platform.Toolbar.Tool.ClearWallsDesc",
@@ -239,8 +254,149 @@ const CATEGORIES = [
     ],
   },
   {
+    id: "surface",
+    icon: "map",
+    titleKey: "PF2E.Platform.Toolbar.Category.Surface",
+    titleFallback: "Surfaces",
+    descriptionKey: "PF2E.Platform.Toolbar.Category.SurfaceDesc",
+    descriptionFallback:
+      "Terrain and hazard surfaces: difficult ground, greater difficult ground and damaging effects.",
+    tools: [
+      {
+        id: "select",
+        icon: "square",
+        nameKey: "PF2E.Platform.Toolbar.Tool.SelectSurfaces",
+        nameFallback: "Select Surfaces",
+        descriptionKey: "PF2E.Platform.Toolbar.Tool.SelectSurfacesDesc",
+        descriptionFallback:
+          "Select a surface. Double-click a hazardous zone to set its damage formula and type.",
+      },
+      {
+        id: "difficult",
+        icon: "triangle",
+        nameKey: "PF2E.Platform.Toolbar.Tool.DifficultSurface",
+        nameFallback: "Difficult Terrain",
+        descriptionKey: "PF2E.Platform.Toolbar.Tool.DifficultSurfaceDesc",
+        descriptionFallback:
+          "Drag a grid-aligned yellow zone: moving through it costs twice as much.",
+      },
+      {
+        id: "greater",
+        icon: "triangle",
+        nameKey: "PF2E.Platform.Toolbar.Tool.GreaterSurface",
+        nameFallback: "Greater Difficult Terrain",
+        descriptionKey: "PF2E.Platform.Toolbar.Tool.GreaterSurfaceDesc",
+        descriptionFallback:
+          "Drag a grid-aligned orange zone: moving through it costs three times as much.",
+      },
+      {
+        id: "hazardous",
+        icon: "flame",
+        nameKey: "PF2E.Platform.Toolbar.Tool.HazardousSurface",
+        nameFallback: "Hazardous Terrain",
+        descriptionKey: "PF2E.Platform.Toolbar.Tool.HazardousSurfaceDesc",
+        descriptionFallback:
+          "Drag a red damaging zone. Double-click it to set the damage formula and type.",
+      },
+      {
+        id: "damage-picker",
+        icon: "zap",
+        nameKey: "PF2E.Platform.Toolbar.Tool.SurfaceDamageType",
+        nameFallback: "Damage Type",
+        descriptionKey: "PF2E.Platform.Toolbar.Tool.SurfaceDamageTypeDesc",
+        descriptionFallback:
+          "Choose the damage type applied to newly drawn hazardous surfaces.",
+        kind: "damage",
+      },
+      {
+        id: "clear",
+        icon: "trash",
+        nameKey: "PF2E.Platform.Toolbar.Tool.ClearSurfaces",
+        nameFallback: "Clear Surfaces",
+        descriptionKey: "PF2E.Platform.Toolbar.Tool.ClearSurfacesDesc",
+        descriptionFallback: "Delete every surface on the current scene.",
+        kind: "action",
+      },
+    ],
+  },
+  {
+    id: "template",
+    icon: "target",
+    titleKey: "PF2E.Platform.Toolbar.Category.Template",
+    titleFallback: "Templates",
+    descriptionKey: "PF2E.Platform.Toolbar.Category.TemplateDesc",
+    descriptionFallback:
+      "Measured area templates: burst, emanation, cone and line on the PF2e 5-10-5 grid.",
+    tools: [
+      {
+        id: "select",
+        icon: "square",
+        nameKey: "PF2E.Platform.Toolbar.Tool.SelectTemplates",
+        nameFallback: "Select Templates",
+        descriptionKey: "PF2E.Platform.Toolbar.Tool.SelectTemplatesDesc",
+        descriptionFallback:
+          "Select a template with a click, drag it to move it, Delete removes it.",
+      },
+      {
+        id: "burst",
+        icon: "circle",
+        nameKey: "PF2E.Platform.Toolbar.Tool.BurstTemplate",
+        nameFallback: "Burst",
+        descriptionKey: "PF2E.Platform.Toolbar.Tool.BurstTemplateDesc",
+        descriptionFallback:
+          "Click a grid intersection to place a burst (5-10-5 PF2e distance).",
+      },
+      {
+        id: "emanation",
+        icon: "target",
+        nameKey: "PF2E.Platform.Toolbar.Tool.EmanationTemplate",
+        nameFallback: "Emanation",
+        descriptionKey: "PF2E.Platform.Toolbar.Tool.EmanationTemplateDesc",
+        descriptionFallback:
+          "Click a token or a cell: the emanation starts at the token footprint edge.",
+      },
+      {
+        id: "cone",
+        icon: "triangle",
+        nameKey: "PF2E.Platform.Toolbar.Tool.ConeTemplate",
+        nameFallback: "Cone (90°)",
+        descriptionKey: "PF2E.Platform.Toolbar.Tool.ConeTemplateDesc",
+        descriptionFallback:
+          "Click a grid intersection, then move the mouse to rotate the 90° cone in 15° steps.",
+      },
+      {
+        id: "line",
+        icon: "ruler",
+        nameKey: "PF2E.Platform.Toolbar.Tool.LineTemplate",
+        nameFallback: "Line (5 ft wide)",
+        descriptionKey: "PF2E.Platform.Toolbar.Tool.LineTemplateDesc",
+        descriptionFallback:
+          "Click a cell centre, then move the mouse to aim a 5-ft-wide line in 15° steps.",
+      },
+      {
+        id: "distance",
+        icon: "ruler",
+        nameKey: "PF2E.Platform.Toolbar.Tool.TemplateDistance",
+        nameFallback: "Template Distance",
+        descriptionKey: "PF2E.Platform.Toolbar.Tool.TemplateDistanceDesc",
+        descriptionFallback:
+          "Choose the radius or length of the next template: 15, 20, 30 or 60 ft.",
+        kind: "distance",
+      },
+      {
+        id: "clear",
+        icon: "trash",
+        nameKey: "PF2E.Platform.Toolbar.Tool.ClearTemplates",
+        nameFallback: "Clear Templates",
+        descriptionKey: "PF2E.Platform.Toolbar.Tool.ClearTemplatesDesc",
+        descriptionFallback: "Delete every template on the current scene.",
+        kind: "action",
+      },
+    ],
+  },
+  {
     id: "light",
-    icon: "💡",
+    icon: "light",
     titleKey: "PF2E.Platform.Toolbar.Category.Light",
     titleFallback: "Lighting",
     descriptionKey: "PF2E.Platform.Toolbar.Category.LightDesc",
@@ -249,7 +405,7 @@ const CATEGORIES = [
     tools: [
       {
         id: "select",
-        icon: "🔲",
+        icon: "square",
         nameKey: "PF2E.Platform.Toolbar.Tool.SelectLights",
         nameFallback: "Select Lights",
         descriptionKey: "PF2E.Platform.Toolbar.Tool.SelectLightsDesc",
@@ -257,7 +413,7 @@ const CATEGORIES = [
       },
       {
         id: "draw",
-        icon: "💡",
+        icon: "light",
         nameKey: "PF2E.Platform.Toolbar.Tool.CreateLight",
         nameFallback: "Create Light",
         descriptionKey: "PF2E.Platform.Toolbar.Tool.CreateLightDesc",
@@ -266,7 +422,7 @@ const CATEGORIES = [
       },
       {
         id: "darkness",
-        icon: "🌓",
+        icon: "eye-off",
         nameKey: "PF2E.Platform.Toolbar.Tool.SceneDarkness",
         nameFallback: "Scene Darkness",
         descriptionKey: "PF2E.Platform.Toolbar.Tool.SceneDarknessDesc",
@@ -276,7 +432,7 @@ const CATEGORIES = [
       },
       {
         id: "gm-vision",
-        icon: "💡",
+        icon: "eye",
         nameKey: "PF2E.Platform.Toolbar.GmVision",
         nameFallback: "GM Vision",
         descriptionKey: "PF2E.Platform.Toolbar.Tool.GmVisionDesc",
@@ -286,7 +442,7 @@ const CATEGORIES = [
       },
       {
         id: "reset-fog",
-        icon: "☁️",
+        icon: "cloud",
         nameKey: "PF2E.Platform.Toolbar.Tool.ResetFog",
         nameFallback: "Reset Fog of War",
         descriptionKey: "PF2E.Platform.Toolbar.Tool.ResetFogDesc",
@@ -296,7 +452,7 @@ const CATEGORIES = [
       },
       {
         id: "clear",
-        icon: "🗑️",
+        icon: "trash",
         nameKey: "PF2E.Platform.Toolbar.Tool.DeleteLights",
         nameFallback: "Delete Lights",
         descriptionKey: "PF2E.Platform.Toolbar.Tool.DeleteLightsDesc",
@@ -307,7 +463,7 @@ const CATEGORIES = [
   },
   {
     id: "dice",
-    icon: "🎲",
+    icon: "d20",
     titleKey: "PF2E.Platform.Toolbar.Category.Dice",
     titleFallback: "Dice",
     descriptionKey: "PF2E.Platform.Toolbar.Category.DiceDesc",
@@ -316,7 +472,7 @@ const CATEGORIES = [
     tools: [
       {
         id: "roll",
-        icon: "🎲",
+        icon: "d20",
         nameKey: "PF2E.Platform.Toolbar.Tool.RollDice",
         nameFallback: "Roll Dice",
         descriptionKey: "PF2E.Platform.Toolbar.Tool.RollDiceDesc",
@@ -360,7 +516,13 @@ export default function Toolbar() {
   } = useStore();
   const { t, language } = useTranslation();
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [diceMatrixOpen, setDiceMatrixOpen] = useState(false);
   const [drawColor, setDrawColor] = useState(DRAW_COLORS[0]);
+  const [damagePickerOpen, setDamagePickerOpen] = useState(false);
+  const [surfaceDamageType, setSurfaceDamageType] = useState(DEFAULT_DAMAGE_TYPE);
+  const [templateDistancePickerOpen, setTemplateDistancePickerOpen] =
+    useState(false);
+  const [templateDistance, setTemplateDistance] = useState(15);
   const [gmVision, setGmVision] = useState(false);
   const [darknessIndex, setDarknessIndex] = useState(0);
   const [doorLocked, setDoorLocked] = useState(false);
@@ -375,7 +537,7 @@ export default function Toolbar() {
   );
 
   const activeCategory =
-    categories.find((category) => category.id === activeTool) || null;
+    categories.find((category) => category.id === activeTool && category.id !== "dice") || null;
   const darkness = {
     ...DARKNESS_LEVELS[darknessIndex],
     label: t(
@@ -395,18 +557,28 @@ export default function Toolbar() {
     }
     window.dispatchEvent(
       new CustomEvent("pf2e:tool-change", {
-        detail: { category: activeTool, tool: activeSubTool },
+        detail: {
+          category: activeTool,
+          tool: activeSubTool,
+          distanceFeet: templateDistance,
+        },
       }),
     );
-  }, [activeTool, activeSubTool]);
+  }, [activeTool, activeSubTool, templateDistance]);
 
   const handleCategoryClick = (category) => {
+    if (category.id === "dice") {
+      setDiceMatrixOpen((previous) => !previous);
+      return;
+    }
     // Clicking the already-active category collapses the second column so it
     // stops covering the map. Clicking it again re-opens the tool list.
     if (activeTool === category.id) {
       setActiveTool(null);
       setActiveSubTool(null);
       setPaletteOpen(false);
+      setDamagePickerOpen(false);
+      setTemplateDistancePickerOpen(false);
       setStatus(
         category.title +
           ": " +
@@ -418,6 +590,8 @@ export default function Toolbar() {
     setActiveTool(category.id);
     setActiveSubTool(category.tools[0].id);
     setPaletteOpen(false);
+    setDamagePickerOpen(false);
+    setTemplateDistancePickerOpen(false);
     setStatus(
       category.title +
         ": " +
@@ -463,12 +637,26 @@ export default function Toolbar() {
   };
 
   const handleToolClick = (category, tool) => {
+    const templateDistanceTool =
+      category.id === "template" && tool.id === "distance";
+    const keepTemplateTool =
+      templateDistanceTool &&
+      ["select", "burst", "emanation", "cone", "line"].includes(activeSubTool);
+
     setActiveTool(category.id);
-    setActiveSubTool(tool.id);
+    setActiveSubTool(keepTemplateTool ? activeSubTool : tool.id);
     setPaletteOpen(
       category.id === "draw" && tool.id === "color"
         ? (open) => !open
         : false,
+    );
+    setDamagePickerOpen(
+      category.id === "surface" && tool.id === "damage-picker"
+        ? (open) => !open
+        : false,
+    );
+    setTemplateDistancePickerOpen(
+      templateDistanceTool ? (open) => !open : false,
     );
 
     let detail = {
@@ -495,6 +683,52 @@ export default function Toolbar() {
         t(
           "PF2E.Platform.Toolbar.ClearLightsConfirm",
           "Clear lights: confirm the action in the dialog",
+        ),
+      );
+    } else if (category.id === "surface" && tool.id === "clear") {
+      setStatus(
+        t(
+          "PF2E.Platform.Toolbar.ClearSurfacesConfirm",
+          "Clear surfaces: confirm the action in the dialog",
+        ),
+      );
+    } else if (
+      category.id === "template" &&
+      Object.prototype.hasOwnProperty.call(TEMPLATE_DEFAULT_FEET, tool.id)
+    ) {
+      const feet = TEMPLATE_DEFAULT_FEET[tool.id];
+      setTemplateDistance(feet);
+      detail = { ...detail, distanceFeet: feet };
+      setStatus(
+        tr(
+          "PF2E.Platform.Toolbar.TemplateSelected",
+          "{shape}: {distance} ft.",
+          { shape: tool.name, distance: feet },
+        ),
+      );
+    } else if (category.id === "template" && tool.id === "distance") {
+      detail = { ...detail, distanceFeet: templateDistance };
+      setStatus(
+        tr(
+          "PF2E.Platform.Toolbar.TemplateDistanceSelected",
+          "Template distance: {distance} ft.",
+          { distance: templateDistance },
+        ),
+      );
+    } else if (category.id === "template" && tool.id === "clear") {
+      setStatus(
+        t(
+          "PF2E.Platform.Toolbar.ClearTemplatesConfirm",
+          "Clear templates: confirm the action in the dialog",
+        ),
+      );
+    } else if (category.id === "surface" && tool.id === "damage-picker") {
+      detail = { ...detail, damageType: surfaceDamageType };
+      setStatus(
+        tr(
+          "PF2E.Platform.Toolbar.SurfaceDamageSelected",
+          "Hazard damage type: {type}",
+          { type: damageTypeLabel(surfaceDamageType) },
         ),
       );
     } else if (category.id === "light" && tool.id === "reset-fog") {
@@ -593,6 +827,38 @@ export default function Toolbar() {
     emitToolbarAction({ category: "draw", tool: "color", color });
   };
 
+  const handleDamageTypeClick = (entry) => {
+    setSurfaceDamageType(entry.id);
+    setStatus(
+      tr(
+        "PF2E.Platform.Toolbar.SurfaceDamageSelected",
+        "Hazard damage type: {type}",
+        { type: entry.label },
+      ),
+    );
+    emitToolbarAction({
+      category: "surface",
+      tool: "damage-picker",
+      damageType: entry.id,
+    });
+  };
+
+  const handleTemplateDistanceClick = (feet) => {
+    setTemplateDistance(feet);
+    setStatus(
+      tr(
+        "PF2E.Platform.Toolbar.TemplateDistanceSelected",
+        "Template distance: {distance} ft.",
+        { distance: feet },
+      ),
+    );
+    emitToolbarAction({
+      category: "template",
+      tool: "distance",
+      distanceFeet: feet,
+    });
+  };
+
   const isToolActive = (category, tool) => {
     if (tool.kind === "toggle") {
       return gmVision;
@@ -602,6 +868,12 @@ export default function Toolbar() {
     }
     if (tool.kind === "color") {
       return paletteOpen;
+    }
+    if (tool.kind === "damage") {
+      return damagePickerOpen;
+    }
+    if (tool.kind === "distance") {
+      return templateDistancePickerOpen;
     }
     if (tool.kind === "action") {
       return false;
@@ -636,12 +908,38 @@ export default function Toolbar() {
         "."
       );
     }
+    if (category.id === "surface" && tool.id === "damage-picker") {
+      return (
+        tool.name +
+        " — " +
+        tool.description +
+        " " +
+        t("PF2E.Platform.Toolbar.Currently", "Currently") +
+        ": " +
+        damageTypeLabel(surfaceDamageType) +
+        "."
+      );
+    }
+    if (category.id === "template" && tool.id === "distance") {
+      return (
+        tool.name +
+        " — " +
+        tool.description +
+        " " +
+        t("PF2E.Platform.Toolbar.Currently", "Currently") +
+        ": " +
+        templateDistance +
+        " " +
+        t("PF2E.Platform.Template.Feet", "фт.") +
+        "."
+      );
+    }
     return tool.name + " — " + tool.description;
   };
 
   return (
     <div
-      className="toolbar"
+      className={"toolbar" + (diceMatrixOpen ? " toolbar--dice-open" : "")}
       role="toolbar"
       aria-label={t("PF2E.Platform.Toolbar.Aria", "Toolbar")}
     >
@@ -653,80 +951,23 @@ export default function Toolbar() {
               type="button"
               className={
                 "toolbar__button toolbar__button--category" +
-                (category.id === activeTool ? " toolbar__button--active" : "")
+                (category.id !== "dice" && category.id === activeTool ? " toolbar__button--active" : "")
+                + (category.id === "dice" && diceMatrixOpen ? " toolbar__button--active" : "")
               }
               title={category.title + " — " + category.description}
               aria-label={category.title}
-              aria-pressed={category.id === activeTool}
+              aria-pressed={category.id === "dice" ? diceMatrixOpen : category.id === activeTool}
               data-category={category.id}
               onClick={() => handleCategoryClick(category)}
             >
-              <span aria-hidden="true">{category.icon}</span>
+              <UiIcon name={category.icon} size={18} />
             </button>
           ))}
         </div>
 
         {activeCategory ? (
           <div className="toolbar__column toolbar__column--tools">
-            {activeCategory.id === "dice" ? (
-              <div
-                className="dice-matrix"
-                role="group"
-                aria-label={t(
-                  "PF2E.Platform.Toolbar.DiceMatrix",
-                  "Dice roll matrix",
-                )}
-              >
-                <div className="dice-matrix__caption">
-                  <span>{t("PF2E.Platform.Toolbar.Type", "Type")}</span>
-                  <span>{t("PF2E.Platform.Toolbar.Count", "Count")}</span>
-                </div>
-                {DICE_TYPES.map((sides) => (
-                  <div className="dice-matrix__row" key={sides}>
-                    <button
-                      type="button"
-                      className="dice-matrix__type"
-                      title={tr(
-                        "PF2E.Platform.Toolbar.RollOne",
-                        "Roll 1d{sides}",
-                        { sides },
-                      )}
-                      aria-label={tr(
-                        "PF2E.Platform.Toolbar.RollOne",
-                        "Roll 1d{sides}",
-                        { sides },
-                      )}
-                      onClick={() => handleDiceRoll(sides, 1)}
-                    >
-                      d{sides}
-                    </button>
-                    <div className="dice-matrix__counts">
-                      {DICE_COUNTS.map((count) => (
-                        <button
-                          key={count}
-                          type="button"
-                          className="dice-matrix__count"
-                          title={tr(
-                            "PF2E.Platform.Toolbar.RollMany",
-                            "Roll {count}d{sides}",
-                            { count, sides },
-                          )}
-                          aria-label={tr(
-                            "PF2E.Platform.Toolbar.RollMany",
-                            "Roll {count}d{sides}",
-                            { count, sides },
-                          )}
-                          onClick={() => handleDiceRoll(sides, count)}
-                        >
-                          {count}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              activeCategory.tools.map((tool) => (
+            {activeCategory.tools.map((tool) => (
                 <button
                   key={tool.id}
                   type="button"
@@ -745,16 +986,30 @@ export default function Toolbar() {
                     handleToolContextMenu(event, activeCategory, tool)
                   }
                 >
-                  <span aria-hidden="true">{tool.icon}</span>
+                    <UiIcon name={tool.icon} size={16} />
                   {activeCategory.id === "draw" && tool.id === "color" ? (
                     <span
                       className="toolbar__color-indicator"
                       style={{ backgroundColor: drawColor }}
                     />
                   ) : null}
+                  {activeCategory.id === "surface" &&
+                  tool.id === "damage-picker" ? (
+                    <span
+                      className="toolbar__color-indicator"
+                      style={{
+                        backgroundColor: damageTypeColor(surfaceDamageType),
+                      }}
+                    />
+                  ) : null}
+                  {activeCategory.id === "template" &&
+                  tool.id === "distance" ? (
+                    <span className="toolbar__distance-indicator">
+                      {templateDistance}
+                    </span>
+                  ) : null}
                 </button>
-              ))
-            )}
+            ))}
 
             {activeCategory.id === "draw" && paletteOpen ? (
               <div
@@ -789,6 +1044,100 @@ export default function Toolbar() {
                 ))}
               </div>
             ) : null}
+
+            {activeCategory.id === "surface" && damagePickerOpen ? (
+              <div
+                className="toolbar__palette toolbar__damage-palette"
+                role="group"
+                aria-label={t(
+                  "PF2E.Platform.Toolbar.SurfaceDamageTypes",
+                  "Surface damage types",
+                )}
+              >
+                {DAMAGE_TYPES.map((entry) => (
+                  <button
+                    key={entry.id}
+                    type="button"
+                    className={
+                      "toolbar__damage-type" +
+                      (entry.id === surfaceDamageType
+                        ? " toolbar__damage-type--active"
+                        : "")
+                    }
+                    title={entry.label}
+                    aria-label={entry.label}
+                    aria-pressed={entry.id === surfaceDamageType}
+                    onClick={() => handleDamageTypeClick(entry)}
+                  >
+                    <span
+                      className="toolbar__damage-dot"
+                      style={{ backgroundColor: entry.color }}
+                      aria-hidden="true"
+                    />
+                    <span>{entry.label}</span>
+                  </button>
+                ))}
+              </div>
+            ) : null}
+
+            {activeCategory.id === "template" && templateDistancePickerOpen ? (
+              <div
+                className="toolbar__palette toolbar__template-distance"
+                role="group"
+                aria-label={t(
+                  "PF2E.Platform.Toolbar.TemplateDistances",
+                  "Template distances",
+                )}
+              >
+                {TEMPLATE_DISTANCE_OPTIONS.map((feet) => (
+                  <button
+                    key={feet}
+                    type="button"
+                    className={
+                      "toolbar__distance-option" +
+                      (feet === templateDistance
+                        ? " toolbar__distance-option--active"
+                        : "")
+                    }
+                    title={tr(
+                      "PF2E.Platform.Toolbar.TemplateDistanceOption",
+                      "{distance} ft.",
+                      { distance: feet },
+                    )}
+                    aria-label={tr(
+                      "PF2E.Platform.Toolbar.TemplateDistanceOption",
+                      "{distance} ft.",
+                      { distance: feet },
+                    )}
+                    aria-pressed={feet === templateDistance}
+                    onClick={() => handleTemplateDistanceClick(feet)}
+                  >
+                    {feet}
+                  </button>
+                ))}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+        {diceMatrixOpen ? (
+          <div className="toolbar__column toolbar__column--tools toolbar__column--dice">
+            <div className="dice-matrix" role="group" aria-label={t("PF2E.Platform.Toolbar.DiceMatrix", "Dice roll matrix")}>
+              <button type="button" className="dice-matrix__close" aria-label={t("PF2E.Platform.Common.Close", "Close")} onClick={() => setDiceMatrixOpen(false)}>×</button>
+              <div className="dice-matrix__caption">
+                <span>{t("PF2E.Platform.Toolbar.Type", "Type")}</span>
+                <span>{t("PF2E.Platform.Toolbar.Count", "Count")}</span>
+              </div>
+              {DICE_TYPES.map((sides) => (
+                <div className="dice-matrix__row" key={sides}>
+                  <button type="button" className="dice-matrix__type" title={tr("PF2E.Platform.Toolbar.RollOne", "Roll 1d{sides}", { sides })} aria-label={tr("PF2E.Platform.Toolbar.RollOne", "Roll 1d{sides}", { sides })} onClick={() => handleDiceRoll(sides, 1)}>d{sides}</button>
+                  <div className="dice-matrix__counts">
+                    {DICE_COUNTS.map((count) => (
+                      <button key={count} type="button" className="dice-matrix__count" title={tr("PF2E.Platform.Toolbar.RollMany", "Roll {count}d{sides}", { count, sides })} aria-label={tr("PF2E.Platform.Toolbar.RollMany", "Roll {count}d{sides}", { count, sides })} onClick={() => handleDiceRoll(sides, count)}>{count}</button>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
           </div>
         ) : null}
       </div>

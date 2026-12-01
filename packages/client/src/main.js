@@ -11,6 +11,8 @@ import { InteractionLayer } from "./canvas/interaction.js";
 import { RulerLayer } from "./canvas/ruler-layer.js";
 import { DrawLayer } from "./canvas/draw-layer.js";
 import { WallLayer } from "./canvas/wall-layer.js";
+import { SurfaceLayer } from "./canvas/surface-layer.js";
+import { TemplateLayer } from "./canvas/template-layer.js";
 import { LightLayer } from "./canvas/light-layer.js";
 import { VisionLayer } from "./canvas/vision-layer.js";
 import { FogLayer } from "./canvas/fog-layer.js";
@@ -18,15 +20,30 @@ import { ChatBubbleLayer } from "./canvas/chat-bubble-layer.js";
 import { GRID_SIZE, createGrid } from "./canvas/grid.js";
 import { StoreProvider } from "./ui/StoreContext.jsx";
 import App from "./ui/App.jsx";
+import ErrorBoundary from "./ui/ErrorBoundary.jsx";
 import StartScreen from "./ui/StartScreen.jsx";
 import {
   readStoredLanguage,
   setLanguage as setI18nLanguage,
+  t as translate,
+  formatMessage,
 } from "./ui/i18n.js";
 import {
   ACTOR_TOKEN_PAYLOAD_TYPE,
+  COMPENDIUM_PAYLOAD_TYPE,
   readDragPayload,
 } from "./ui/drag-payloads.js";
+import { setAuraState } from "./ui/aura-state.js";
+import {
+  applyHazardDamage,
+  buildHazardCard,
+  buildHazardDamage,
+  rollHazardTriggers,
+} from "./ui/surface-hazards.js";
+import { systemWithHp } from "./ui/damage-application.js";
+import { showToast } from "./ui/toast.js";
+import { canEditActor } from "./ui/permissions.js";
+import EffectDuration from "@pf2e/core/src/Core/Rules/effect-duration.js";
 import "./ui/styles.css";
 
 const params = new URLSearchParams(window.location.search);
@@ -70,7 +87,7 @@ async function startGame(profile) {
   const app = new Application();
 
   await app.init({
-    background: "#12151c",
+    background: "#0b0d11",
     antialias: true,
     resizeTo: window,
     autoDensity: true,
@@ -82,19 +99,39 @@ async function startGame(profile) {
   const viewport = new Viewport(app).mount();
 
   let cellSize = GRID_SIZE;
-  let gridCols = 24;
-  let gridRows = 16;
+  let sceneWidth = 1920;
+  let sceneHeight = 1080;
+  let scenePadding = 0;
+  let gridCols = Math.ceil(sceneWidth / cellSize);
+  let gridRows = Math.ceil(sceneHeight / cellSize);
   let grid = createGrid({ gridSize: cellSize });
   const backgroundLayer = new BackgroundLayer({
     gridSize: cellSize,
     cols: gridCols,
     rows: gridRows,
-    backgroundColor: "#12151c",
+    width: sceneWidth,
+    height: sceneHeight,
+    backgroundColor: "#0b0d11",
   });
-  const gridLayer = new GridLayer({ cols: gridCols, rows: gridRows, cellSize });
+  const gridLayer = new GridLayer({
+    cols: gridCols,
+    rows: gridRows,
+    cellSize,
+    width: sceneWidth,
+    height: sceneHeight,
+    gridType: "square",
+    gridColor: "#000000",
+    gridAlpha: 0.2,
+    gridLineWidth: 1,
+  });
   const drawLayer = new DrawLayer(app, viewport, grid);
   const wallLayer = new WallLayer(app, viewport, grid);
+  const surfaceLayer = new SurfaceLayer(app, viewport, grid);
   const tokenLayer = new TokenLayer({ cellSize });
+  const templateLayer = new TemplateLayer(app, viewport, grid, {
+    tokenLayer: tokenLayer,
+    wallLayer: wallLayer,
+  });
   const lightLayer = new LightLayer(app, viewport, grid, {
     wallLayer: wallLayer,
   });
@@ -103,10 +140,11 @@ async function startGame(profile) {
     wallLayer: wallLayer,
     lightLayer: lightLayer,
     viewerRole: role,
+    userId: playerId,
   });
   const fogLayer = new FogLayer(app, viewport, grid, {
-    width: gridLayer.cols * cellSize,
-    height: gridLayer.rows * cellSize,
+    width: sceneWidth,
+    height: sceneHeight,
   });
   const rulerLayer = new RulerLayer(app, viewport, grid);
 
@@ -116,8 +154,10 @@ async function startGame(profile) {
   viewport.world.addChild(
     backgroundLayer,
     gridLayer,
+    surfaceLayer,
     drawLayer,
     wallLayer,
+    templateLayer,
     tokenLayer,
     lightLayer,
     visionLayer,
@@ -144,16 +184,164 @@ async function startGame(profile) {
     rulerLayer,
     drawLayer,
     wallLayer,
+    surfaceLayer,
+    templateLayer,
     lightLayer,
     visionLayer,
     fogLayer,
+    getSceneId: () => canvasSceneId(),
   }).mount();
+
+  // Step 7.4: the ruler reads the live surface set and the selected token's
+  // elevation/size; the token layer publishes aura memberships on discrete
+  // events only (drop / roster / effect change).
+  rulerLayer.getSurfaces = () => surfaceLayer.serialize();
+  rulerLayer.getTokenInfo = () => tokenLayer.getSelectedTokenInfo();
+  tokenLayer.onAurasChange = (state) => setAuraState(state);
 
   const network = new NetworkClient({ sessionId, name });
   interactionLayer.networkClient = network;
+  templateLayer.networkClient = network;
+  // Owner colour for the highlight fill: the roster profile chosen at login.
+  templateLayer.getColor = () => {
+    const profile =
+      tokenLayer.targetUsers && typeof tokenLayer.targetUsers.get === "function"
+        ? tokenLayer.targetUsers.get(network.playerId)
+        : null;
+    return (profile && profile.color) || "#3b9eff";
+  };
+  // Auto-targeting: whoever the template covers becomes the player's target
+  // list immediately, which feeds the existing attack/spell-save pipeline.
+  templateLayer.onTargetsChange = (tokenIds) => {
+    if (typeof interactionLayer.onTargetsChange === "function") {
+      interactionLayer.onTargetsChange(tokenIds);
+    }
+  };
   // Circular condition badges optimistically repaint and persist through the
   // same actor-update channel as the token HUD.
   tokenLayer.networkClient = network;
+
+  // ------------------------------------------------- surfaces on movement (7.4)
+  // The interaction layer only evaluates the path; the shell owns the chat
+  // card and the optimistic actor HP write. Every trigger is discrete, so this
+  // never runs inside the render ticker.
+  const handleSurfaceMovement = (event) => {
+    const detail = event && event.detail ? event.detail : {};
+    if (!detail.tokenId) {
+      return;
+    }
+    if (Number(detail.terrainExtraFeet) > 0) {
+      showToast(
+        formatMessage(
+          translate(
+            "PF2E.Platform.Surface.TerrainSurcharge",
+            "{name} moves through difficult terrain (+{extra} ft).",
+          ),
+          {
+            name: detail.name || detail.tokenId,
+            extra: detail.terrainExtraFeet,
+          },
+        ),
+        { kind: "info" },
+      );
+    }
+
+    const groups = rollHazardTriggers(detail.hazardTriggers);
+    if (groups.length === 0) {
+      return;
+    }
+
+    const actor =
+      detail.actorId && tokenLayer.actors
+        ? tokenLayer.actors.get(detail.actorId)
+        : null;
+
+    for (const group of groups) {
+      const card = buildHazardCard({
+        name: detail.name,
+        damageType: group.type,
+        surfaceIds: group.surfaceIds,
+      });
+      network
+        .sendChatMessage({
+          text: "",
+          visibility: "public",
+          card: card,
+          damage: buildHazardDamage(group),
+        })
+        .catch((error) => {
+          console.warn("[pf2e] hazard chat failed", error);
+        });
+
+      if (!actor || !network.connected) {
+        continue;
+      }
+      const applied = applyHazardDamage(actor, group.total, group.type);
+      const nextSystem = systemWithHp(actor, applied.nextHp);
+      // Optimistic local repaint; the authoritative `room:update-actor` echo
+      // replaces it a moment later.
+      tokenLayer.upsertActor({ ...actor, system: nextSystem });
+      network
+        .updateActor(actor.id, {
+          system: nextSystem,
+          items: Array.isArray(actor.items) ? actor.items : undefined,
+        })
+        .catch((error) => {
+          console.warn("[pf2e] hazard HP update failed", error);
+        });
+      showToast(
+        formatMessage(
+          translate(
+            "PF2E.Platform.Surface.HazardDamage",
+            "{name} takes {damage} {type} damage from hazardous terrain.",
+          ),
+          {
+            name: detail.name || actor.name || detail.actorId,
+            damage: applied.finalDamage,
+            type: group.type,
+          },
+        ),
+        { kind: "warning", duration: 4800 },
+      );
+    }
+  };
+  if (typeof window !== "undefined") {
+    window.addEventListener("pf2e:surface-movement", handleSurfaceMovement);
+  }
+
+
+  // --------------------------------------------------- token targets (7.1)
+  // The room owns `targetsByUser`. Pressing T / Shift+T updates the local
+  // reticle immediately and then persists the list through `room:set-targets`.
+  let roomTargetsByUser = {};
+  const applyTargets = (map) => {
+    roomTargetsByUser =
+      map && typeof map === "object" && !Array.isArray(map) ? map : {};
+    tokenLayer.setTargets(roomTargetsByUser);
+    const mine =
+      network.playerId && Array.isArray(roomTargetsByUser[network.playerId])
+        ? roomTargetsByUser[network.playerId]
+        : [];
+    interactionLayer.setMyTargets(mine);
+    return roomTargetsByUser;
+  };
+
+  interactionLayer.onTargetsChange = (tokenIds) => {
+    const memberId = network.playerId;
+    if (!memberId) {
+      return;
+    }
+    const next = { ...roomTargetsByUser };
+    if (Array.isArray(tokenIds) && tokenIds.length > 0) {
+      next[memberId] = tokenIds.slice();
+    } else {
+      delete next[memberId];
+    }
+    applyTargets(next);
+    network
+      .setTargets(Array.isArray(tokenIds) ? tokenIds : [])
+      .catch((error) => console.warn("[pf2e] target update failed", error));
+  };
 
   // Step 5.3 persistence: the layer debounces Base64 extraction (2 s) and the
   // client forwards the result to `room:update-fog`; a reset broadcasts
@@ -195,7 +383,8 @@ async function startGame(profile) {
   let appliedSceneSettingsKey = "";
 
   /**
-   * Step 6.3: apply scene configuration (background image, cell size, outside
+   * Phase 12.4: apply scene configuration (image, dimensions, grid, padding,
+   * offsets and outside
    * colour). The grid object is recreated because every canvas layer closes
    * over it; token data is stored in grid cells, so changing the cell size only
    * changes world pixels and never the saved coordinates.
@@ -207,15 +396,34 @@ async function startGame(profile) {
       Math.min(400, Math.round(Number(source.gridSize) || GRID_SIZE)),
     );
     const nextBackground = normalizeBackgroundColor(source.backgroundColor);
+    const nextWidth = Math.max(200, Math.min(16000, Math.round(Number(source.width) || 1920)));
+    const nextHeight = Math.max(200, Math.min(16000, Math.round(Number(source.height) || 1080)));
+    const nextPadding = Math.max(0, Math.min(0.5, Number(source.padding) || 0));
+    const nextGridType = ["square", "gridless", "hex-odd", "hex-even"].includes(source.gridType)
+      ? source.gridType
+      : "square";
+    const nextGridColor = /^#[0-9a-f]{6}$/i.test(source.gridColor || "")
+      ? source.gridColor.toLowerCase()
+      : "#000000";
+    const nextGridAlpha = Math.max(0, Math.min(1, Number(source.gridAlpha ?? 0.2)));
+    const nextGridLineWidth = Math.max(1, Math.min(4, Math.trunc(Number(source.gridLineWidth) || 1)));
+    const nextOffsetX = Math.max(-4000, Math.min(4000, Math.trunc(Number(source.offsetX) || 0)));
+    const nextOffsetY = Math.max(-4000, Math.min(4000, Math.trunc(Number(source.offsetY) || 0)));
     const nextImage =
       typeof source.img === "string" && source.img.trim() !== ""
         ? source.img.trim()
         : "";
-    const key = nextGridSize + "|" + nextBackground + "|" + nextImage;
+    const key = JSON.stringify([
+      nextGridSize, nextBackground, nextImage, nextWidth, nextHeight, nextPadding,
+      nextGridType, nextGridColor, nextGridAlpha, nextGridLineWidth, nextOffsetX, nextOffsetY,
+    ]);
     if (key === appliedSceneSettingsKey) {
       return;
     }
     appliedSceneSettingsKey = key;
+    sceneWidth = nextWidth;
+    sceneHeight = nextHeight;
+    scenePadding = nextPadding;
 
     if (nextGridSize !== cellSize) {
       cellSize = nextGridSize;
@@ -223,6 +431,8 @@ async function startGame(profile) {
       for (const layer of [
         drawLayer,
         wallLayer,
+        surfaceLayer,
+        templateLayer,
         lightLayer,
         visionLayer,
         rulerLayer,
@@ -234,19 +444,35 @@ async function startGame(profile) {
         }
       }
       tokenLayer.setCellSize(cellSize);
+      surfaceLayer.renderAll();
+      templateLayer.renderAll();
       tokenLayer.applyScenePositions(sceneTokenPositions);
       syncTokens(lastCombatants, lastActiveCombatantId);
     }
 
-    if (!nextImage && (gridCols !== 24 || gridRows !== 16)) {
-      gridCols = 24;
-      gridRows = 16;
-    }
-    gridLayer.resize(gridCols, gridRows, cellSize);
-    backgroundLayer.setGrid(cellSize, gridCols, gridRows);
+    gridCols = Math.max(1, Math.ceil(sceneWidth / cellSize));
+    gridRows = Math.max(1, Math.ceil(sceneHeight / cellSize));
+    gridLayer.configure({
+      gridType: nextGridType,
+      gridSize: cellSize,
+      gridColor: nextGridColor,
+      gridAlpha: nextGridAlpha,
+      gridLineWidth: nextGridLineWidth,
+      width: sceneWidth,
+      height: sceneHeight,
+      padding: scenePadding,
+      offsetX: nextOffsetX,
+      offsetY: nextOffsetY,
+      cols: gridCols,
+      rows: gridRows,
+    });
+    backgroundLayer.gridSize = cellSize;
+    backgroundLayer.cols = gridCols;
+    backgroundLayer.rows = gridRows;
+    backgroundLayer.setSceneDimensions(sceneWidth, sceneHeight, scenePadding);
     backgroundLayer.setBackgroundColor(nextBackground);
     app.renderer.background.color = nextBackground;
-    gridLayer.setFillAlpha(nextImage ? 0.08 : 0.55);
+    gridLayer.setFillAlpha(0);
 
     if (!nextImage) {
       backgroundLayer.setImage("");
@@ -257,16 +483,6 @@ async function startGame(profile) {
       if (!size) {
         return;
       }
-      // Size the grid to the intrinsic image dimensions when possible.
-      const cols = Math.max(1, Math.ceil(size.width / cellSize));
-      const rows = Math.max(1, Math.ceil(size.height / cellSize));
-      if (cols !== gridCols || rows !== gridRows) {
-        gridCols = cols;
-        gridRows = rows;
-        gridLayer.resize(gridCols, gridRows, cellSize);
-        backgroundLayer.setGrid(cellSize, gridCols, gridRows);
-      }
-      gridLayer.setFillAlpha(0.08);
       tokenLayer.applyScenePositions(sceneTokenPositions);
       syncTokens(lastCombatants, lastActiveCombatantId);
       visionLayer.refresh();
@@ -278,6 +494,8 @@ async function startGame(profile) {
     drawings: drawLayer.serialize(),
     lights: lightLayer.serialize(),
     tokens: tokenLayer.serializeScene(),
+    surfaces: surfaceLayer.serialize(),
+    templates: templateLayer.serialize(),
   });
 
   const applySceneCanvas = (canvas) => {
@@ -285,6 +503,8 @@ async function startGame(profile) {
     drawLayer.loadState(data.drawings);
     wallLayer.loadState(data.walls);
     lightLayer.loadState(data.lights);
+    surfaceLayer.loadState(data.surfaces);
+    templateLayer.loadState(data.templates);
     const tokens = Array.isArray(data.tokens) ? data.tokens : [];
     // Step 4.8.5: actor-linked tokens live next to the legacy combatant
     // position records in `scenes[id].tokens`.
@@ -308,6 +528,9 @@ async function startGame(profile) {
   /** Sync the actor cache used by token HP bars. */
   const applyActors = (actors) => {
     tokenLayer.setActors(Array.isArray(actors) ? actors : []);
+    // Ownership and senses live on the actor records, so a directory refresh
+    // can change both the observer list and the per-token visibility.
+    visionLayer.refresh();
   };
 
   /** The scene currently painted by the canvas (GM preview wins locally). */
@@ -444,6 +667,9 @@ async function startGame(profile) {
     // positions, so re-run the shadow caster before the next frame is saved.
     window.addEventListener("pf2e:scene-canvas-changed", () => {
       lightLayer.renderAll();
+      // Wall/door edits can close a Line of Effect, so template cells and
+      // their auto-target coverage must be recomputed from the new occluders.
+      templateLayer.renderAll();
       visionLayer.refresh();
     });
   }
@@ -559,6 +785,18 @@ async function startGame(profile) {
     if (sceneActorTokens.length > 0) {
       tokenLayer.syncActorTokens(sceneActorTokens);
     }
+    // Senses/ownership may have changed; rebuild LOS and fog on this discrete
+    // event instead of polling in the ticker.
+    visionLayer.refresh();
+  });
+
+  // Step 7.1: the roster colours feed the reticle pips, and every target
+  // broadcast is painted straight into the Pixi token layer.
+  network.onTargetsUpdate((targetsByUser) => {
+    applyTargets(targetsByUser);
+  });
+  network.onUsersUpdate((users) => {
+    tokenLayer.setTargetUsers(users);
   });
 
   /**
@@ -594,19 +832,138 @@ async function startGame(profile) {
     event.dataTransfer.dropEffect = "copy";
   };
 
-  const handleCanvasDrop = (event) => {
-    const payload = readDragPayload(event.dataTransfer);
-    if (!payload || payload.type !== ACTOR_TOKEN_PAYLOAD_TYPE || !payload.actorId) {
+  /**
+   * Phase 11.2: Compendium "Effects" → canvas drop. The drop point is converted
+   * to world space, the token under the cursor is resolved, and (with edit
+   * rights) the full effect document is bound to that token's actor via
+   * `room:update-actor`.
+   */
+  const applyCompendiumEffectToToken = async (payload, clientX, clientY) => {
+    const entry = payload && payload.entry;
+    const isEffect =
+      payload &&
+      payload.type === COMPENDIUM_PAYLOAD_TYPE &&
+      (payload.category === "effects" || (entry && entry.type === "effect"));
+    if (!isEffect || !entry || !network.connected) {
       return;
     }
-    event.preventDefault();
-    createActorTokenAt(payload.actorId, event.clientX, event.clientY).catch(
-      (error) => console.warn("[pf2e] token creation failed", error),
+
+    const rect = app.canvas.getBoundingClientRect();
+    const world = viewport.toWorld({
+      x: clientX - rect.left,
+      y: clientY - rect.top,
+    });
+    const token = tokenLayer.tokenAt(world);
+    if (!token) {
+      showToast(
+        translate(
+          "PF2E.Platform.Effect.NoToken",
+          "Перетащите эффект на токен.",
+        ),
+        { kind: "warning" },
+      );
+      return;
+    }
+    const actorId = tokenLayer.actorIdForToken(token);
+    const actor = actorId ? tokenLayer.actors.get(actorId) : null;
+    if (!actor) {
+      return;
+    }
+    if (!canEditActor(actor, network.playerId, role)) {
+      showToast(
+        translate(
+          "PF2E.Platform.Token.Effects.NoPermission",
+          "Нет прав на изменение эффектов.",
+        ),
+        { kind: "error" },
+      );
+      return;
+    }
+
+    let document = entry && entry.system ? entry : null;
+    if (!document) {
+      const response = await fetch(
+        "/api/compendiums/effects/" +
+          encodeURIComponent(entry.id) +
+          "?lang=" +
+          encodeURIComponent(readStoredLanguage()),
+        { headers: { Accept: "application/json" } },
+      );
+      if (!response.ok) {
+        throw new Error("HTTP " + response.status + " " + response.statusText);
+      }
+      document = await response.json();
+    }
+
+    const effect = EffectDuration.createActorEffectFromDocument(document);
+    const nextItems = [
+      ...(Array.isArray(actor.items) ? actor.items : []),
+      effect,
+    ];
+    await network.updateActor(actor.id, {
+      system: actor.system,
+      items: nextItems,
+    });
+    showToast(
+      formatMessage(
+        translate(
+          "PF2E.Platform.Effect.AppliedToToken",
+          'Эффект "{effect}" наложен на {target}.',
+        ),
+        {
+          effect: effect.name,
+          target: actor.name || actorId,
+        },
+      ),
+      { kind: "success" },
     );
+  };
+
+  const handleCanvasDrop = (event) => {
+    const payload = readDragPayload(event.dataTransfer);
+    if (!payload) {
+      return;
+    }
+    if (payload.type === ACTOR_TOKEN_PAYLOAD_TYPE && payload.actorId) {
+      event.preventDefault();
+      createActorTokenAt(payload.actorId, event.clientX, event.clientY).catch(
+        (error) => console.warn("[pf2e] token creation failed", error),
+      );
+      return;
+    }
+    if (payload.type === COMPENDIUM_PAYLOAD_TYPE) {
+      event.preventDefault();
+      applyCompendiumEffectToToken(payload, event.clientX, event.clientY).catch(
+        (error) => console.warn("[pf2e] effect drop failed", error),
+      );
+    }
   };
 
   app.canvas.addEventListener("dragover", handleCanvasDragOver);
   app.canvas.addEventListener("drop", handleCanvasDrop);
+
+  // Phase 11.2: `@Template[...]` chips arm the template layer directly. The
+  // toolbar also re-dispatches `pf2e:tool-change` when its React state settles,
+  // so the exact (possibly non-standard) distance is re-asserted one tick later.
+  const activateTemplate = (event) => {
+    const detail = (event && event.detail) || {};
+    const shape = detail.shape;
+    const distanceFeet = detail.distanceFeet;
+    const applyTemplate = () => {
+      interactionLayer.activeCategory = "template";
+      interactionLayer.activeSubTool = shape;
+      templateLayer.setActiveTool(shape, distanceFeet);
+      if (detail.widthFeet !== undefined && detail.widthFeet !== null) {
+        const width = Number(detail.widthFeet);
+        if (Number.isFinite(width)) {
+          templateLayer.widthFeet = Math.max(5, Math.min(100, Math.round(width / 5) * 5));
+        }
+      }
+    };
+    applyTemplate();
+    window.setTimeout(applyTemplate, 0);
+  };
+  window.addEventListener("pf2e:activate-template", activateTemplate);
 
   // Mount the React UI overlay after NetworkClient exists so the store
   // provider can subscribe to room:state-update before the socket connects.
@@ -615,9 +972,19 @@ async function startGame(profile) {
   if (uiRoot) {
     uiRoot.render(
       createElement(
-        StoreProvider,
-        { networkClient: network, initialRole: role },
-        createElement(App),
+        ErrorBoundary,
+        {
+          fallback: translate(
+            "PF2E.Platform.Common.RenderError",
+            "Ошибка рендера",
+          ),
+          retryLabel: translate("PF2E.Platform.Common.Retry", "Повторить"),
+        },
+        createElement(
+          StoreProvider,
+          { networkClient: network, initialRole: role },
+          createElement(App),
+        ),
       ),
     );
   }
@@ -639,8 +1006,18 @@ async function startGame(profile) {
         ? payload.member.role
         : network.role;
     tokenLayer.setGMViewer(joinedRole === "gm");
-    visionLayer.setViewerRole(joinedRole);
+    visionLayer.setViewerIdentity({
+      userId:
+        payload && payload.member && payload.member.id
+          ? payload.member.id
+          : playerId,
+      role: joinedRole,
+    });
     if (payload && payload.session) {
+      if (Array.isArray(payload.session.users)) {
+        tokenLayer.setTargetUsers(payload.session.users);
+      }
+      applyTargets(payload.session.targetsByUser || {});
       applySceneState(
         payload.session.activeSceneId,
         payload.session.sceneCanvas,
@@ -677,6 +1054,10 @@ async function startGame(profile) {
       }
     }
     syncTokens(snapshot.combatants || [], snapshot.activeCombatantId);
+    if (Array.isArray(snapshot.users)) {
+      tokenLayer.setTargetUsers(snapshot.users);
+    }
+    applyTargets(snapshot.targetsByUser || {});
     if (snapshot.directories) {
       applyActors(snapshot.directories.actors?.entries || []);
     }
@@ -731,6 +1112,8 @@ async function startGame(profile) {
     gridLayer,
     drawLayer,
     wallLayer,
+    surfaceLayer,
+    templateLayer,
     tokenLayer,
     lightLayer,
     visionLayer,
@@ -747,6 +1130,8 @@ async function startGame(profile) {
     sceneCanvasPayload,
     createActorTokenAt,
     syncActorDirectory: applyActors,
+    applyTargets,
+    getTargets: () => roomTargetsByUser,
   };
 }
 

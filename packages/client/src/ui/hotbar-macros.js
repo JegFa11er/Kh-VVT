@@ -3,6 +3,8 @@ import {
   readDragPayload,
   setDragPayload,
 } from "./drag-payloads.js";
+import { buildMacroApi, runScriptMacro } from "./macro-runner.js";
+import { showToast } from "./toast.js";
 
 /** Slots are numbered 1..9 then 0, matching Foundry's hotbar. */
 export const HOTBAR_SLOT_KEYS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"];
@@ -14,6 +16,7 @@ export const MACRO_TYPES = Object.freeze({
   SPELL: "spell",
   SKILL: "skill",
   ACTION: "action",
+  SCRIPT: "script",
 });
 
 const MACRO_GLYPHS = {
@@ -21,6 +24,7 @@ const MACRO_GLYPHS = {
   spell: "✦",
   skill: "🎲",
   action: "💬",
+  script: "📜",
 };
 
 export function macroGlyph(type) {
@@ -102,22 +106,29 @@ export function saveHotbar(storageKey, hotbar) {
 
 /**
  * Coerce a macro into the persisted contract:
- * `{ type, actorId, actionId, name, icon, text, plain, visibility }`.
+ * `{ type, actorId, actionId, name, icon, text, plain, visibility, meta }`.
+ *
+ * Script macros (`type: "script"`) additionally carry the raw JS source in
+ * `code`, so they live in the same ten hotbar slots and localStorage payload
+ * without disturbing the existing roll macros.
  */
 export function normalizeMacro(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     return null;
   }
+  const rawType =
+    typeof raw.type === "string" && raw.type.trim() !== ""
+      ? raw.type.trim()
+      : MACRO_TYPES.ACTION;
+  const isScript = rawType === MACRO_TYPES.SCRIPT;
   const name = typeof raw.name === "string" ? raw.name.trim() : "";
   const text = typeof raw.text === "string" ? raw.text : "";
-  if (name === "" && text.trim() === "") {
+  const code = isScript && typeof raw.code === "string" ? raw.code : "";
+  if (name === "" && text.trim() === "" && code.trim() === "") {
     return null;
   }
-  return {
-    type:
-      typeof raw.type === "string" && raw.type.trim() !== ""
-        ? raw.type.trim()
-        : MACRO_TYPES.ACTION,
+  const normalized = {
+    type: rawType,
     actorId:
       typeof raw.actorId === "string" && raw.actorId.trim() !== ""
         ? raw.actorId.trim()
@@ -126,12 +137,14 @@ export function normalizeMacro(raw) {
       typeof raw.actionId === "string" && raw.actionId.trim() !== ""
         ? raw.actionId.trim()
         : null,
-    name: name || text.trim().slice(0, 120),
+    name:
+      name ||
+      (isScript ? "Скрипт" : text.trim().slice(0, 120)),
     icon:
       typeof raw.icon === "string" && raw.icon.trim() !== ""
         ? raw.icon.trim()
         : null,
-    text: text.trim() === "" ? name : text.trim(),
+    text: text.trim() === "" ? name || "Скрипт" : text.trim(),
     plain: raw.plain === true,
     visibility: raw.visibility === "blind" ? "blind" : "public",
     meta:
@@ -139,6 +152,10 @@ export function normalizeMacro(raw) {
         ? raw.meta
         : null,
   };
+  if (isScript) {
+    normalized.code = code;
+  }
+  return normalized;
 }
 
 export function createMacro(data) {
@@ -203,7 +220,7 @@ export function readMacroFromTransfer(dataTransfer) {
  */
 export function buildMacroChatMessage(macro) {
   const normalized = normalizeMacro(macro);
-  if (!normalized) {
+  if (!normalized || normalized.type === MACRO_TYPES.SCRIPT) {
     return null;
   }
   const base = normalized.text || normalized.name;
@@ -215,16 +232,77 @@ export function buildMacroChatMessage(macro) {
   };
 }
 
-/** Send a stored macro to chat through the network client. */
-export function executeMacro(networkClient, macro) {
+/**
+ * Run a stored macro.
+ *
+ * Roll macros keep the original chat routing. Script macros are executed in
+ * the sandboxed async runner with a freshly built table API; failures become a
+ * toast and an `{ ok: false, error }` result instead of an unhandled rejection.
+ */
+export async function executeMacro(networkClient, macro, options) {
+  const normalized = normalizeMacro(macro);
+  if (!normalized) {
+    return null;
+  }
+  const opts = options && typeof options === "object" ? options : {};
+
+  if (normalized.type === MACRO_TYPES.SCRIPT) {
+    const apiContext =
+      opts.apiContext && typeof opts.apiContext === "object"
+        ? opts.apiContext
+        : {};
+    const api =
+      opts.api && typeof opts.api === "object"
+        ? opts.api
+        : buildMacroApi({ networkClient, ...apiContext });
+    const outcome = await runScriptMacro(normalized.code, api);
+    if (!outcome.ok) {
+      const text =
+        "Ошибка макроса «" + normalized.name + "»: " + outcome.error;
+      if (typeof apiContext.showToast === "function") {
+        apiContext.showToast(text, { kind: "error" });
+      } else {
+        showToast(text, { kind: "error" });
+      }
+    }
+    return outcome;
+  }
+
   if (!networkClient || typeof networkClient.sendChatMessage !== "function") {
-    return Promise.reject(new Error("Нет соединения с сервером."));
+    throw new Error("Нет соединения с сервером.");
   }
-  const message = buildMacroChatMessage(macro);
+  const message = buildMacroChatMessage(normalized);
   if (!message || message.text === "") {
-    return Promise.resolve(null);
+    return null;
   }
-  return networkClient.sendChatMessage(message);
+  // Step 7.2: damage macros keep the typed damage contract on the card so the
+  // rolled chat message gets IWR-aware Full / Half / Double / Heal buttons.
+  const meta =
+    normalized.meta && typeof normalized.meta === "object"
+      ? normalized.meta
+      : null;
+  const card =
+    meta && meta.kind === "damage"
+      ? {
+          type: "damage-card",
+          name: normalized.name,
+          damageFormula: null,
+          damageType:
+            typeof meta.damageType === "string" ? meta.damageType : null,
+          damageTraits: Array.isArray(meta.damageTraits)
+            ? meta.damageTraits
+            : [],
+          description: "",
+        }
+      : null;
+  return networkClient.sendChatMessage({
+    text: message.text,
+    visibility: message.visibility,
+    card: card,
+    // Step 7.1: attack macros carry the attacker/target snapshots resolved at
+    // click time, so the server can grade the roll against every target.
+    roll: opts.roll && typeof opts.roll === "object" ? opts.roll : null,
+  });
 }
 
 /** Hotkey → slot for keydown handlers ("1".."9", "0"). */

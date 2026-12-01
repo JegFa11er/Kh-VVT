@@ -17,6 +17,10 @@ const {
   readEntryPriceCp,
   readEntryRarity,
 } = require("../src/compendium/catalog-service.js");
+const {
+  cleanHtml,
+  translateItems,
+} = require("../scripts/build-compendiums.js");
 
 function withSystem(fields) {
   return {
@@ -104,6 +108,92 @@ test("price strings convert to copper pieces", function () {
   assert.equal(parsePriceToCp("abc"), null);
   assert.equal(parsePriceToCp("-5 зм"), null);
   assert.equal(parsePriceToCp(undefined), null);
+});
+
+test("cleanHtml preserves interactive PF2e enrichers verbatim", function () {
+  const source =
+    "@Check[fortitude|dc:22|basic]{Fortitude save} " +
+    "@Damage[2d6[fire]]{fire damage} " +
+    "@UUID[Compendium.pf2e.actionspf2e.Item.Identify Alchemy]{Identify Alchemy} " +
+    "@Template[type:burst|distance:15]{15-foot burst}";
+  assert.equal(cleanHtml(source), source);
+});
+
+test("NPC translations cover nested items and public notes", function () {
+  const entry = {
+    name: "Зверь",
+    publicNotes: "<p>Переведённые заметки</p>",
+    items: {
+      "Claw (10 feet)": {
+        name: "Коготь",
+        description: "<p>Атака когтем @Damage[1d6[slashing]]</p>",
+      },
+      "embedded-action-id": {
+        name: "Укус",
+        description: "<p>Атака укусом</p>",
+      },
+    },
+  };
+  const translations = {
+    byName: new Map([["Test Beast", entry]]),
+    byPack: new Map(),
+    loadedFiles: ["pf2e.test.json"],
+  };
+  const glossary = new Map([
+    ["Bite", { name: "Укус", description: "<p>Укус из глоссария</p>" }],
+  ]);
+  const original = [{
+    id: "beast",
+    type: "npc",
+    name: "Test Beast",
+    system: { details: { publicNotes: "Original notes" } },
+    items: [
+      {
+        _id: "claw-id",
+        name: "Claw (10 feet)",
+        system: { description: { value: "Original claw" } },
+      },
+      {
+        _id: "embedded-action-id",
+        name: "Unknown embedded name",
+        system: { description: { value: "Original action" } },
+      },
+      {
+        _id: "bite-id",
+        name: "Bite",
+        system: { description: { value: "Original bite" } },
+      },
+    ],
+  }];
+
+  const result = translateItems(original, translations, glossary).items[0];
+  assert.equal(result.name, "Зверь");
+  assert.equal(result.system.details.publicNotes, "Переведённые заметки");
+  assert.equal(result.items[0].name, "Коготь (10 feet)");
+  assert.equal(
+    result.items[0].system.description.value,
+    "Атака когтем @Damage[1d6[slashing]]",
+  );
+  assert.equal(result.items[1].name, "Укус");
+  assert.equal(result.items[1].system.description.value, "Атака укусом");
+  assert.equal(result.items[2].name, "Укус");
+  assert.equal(result.items[2].system.description.value, "Укус из глоссария");
+  assert.equal(original[0].system.details.publicNotes, "Original notes");
+});
+
+test("bestiary filters include hazards unless type=npc is explicit", function () {
+  const bestiary = [
+    { id: "creature", type: "npc", name: "Creature" },
+    { id: "hazard", type: "hazard", name: "Hazard" },
+  ];
+  assert.deepEqual(
+    CatalogService.filterIndex(bestiary, {}, "monsters", "ru").map((entry) => entry.id),
+    ["creature", "hazard"],
+  );
+  assert.deepEqual(
+    CatalogService.filterIndex(bestiary, { type: "npc" }, "monsters", "ru").map((entry) => entry.id),
+    ["creature"],
+  );
 });
 
 test("index and full Foundry shapes expose rarity/category/price", function () {

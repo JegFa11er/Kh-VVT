@@ -7,10 +7,11 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "node --test tests/character-data.test.js tests/hotbar.test.js tests/math.test.js tests/wall-collision.test.js tests/raycasting.test.js tests/permissions.test.js tests/i18n.test.js tests/compendium-filters.test.js"
+    "test": "node --test tests/character-data.test.js tests/hotbar.test.js tests/macro-runner.test.js tests/math.test.js tests/wall-collision.test.js tests/raycasting.test.js tests/permissions.test.js tests/i18n.test.js tests/compendium-filters.test.js tests/icon-resolver.test.js tests/attack-targets.test.js tests/damage-application.test.js tests/surfaces-auras.test.js tests/token-visibility.test.js tests/effect-ring-layout.test.js tests/text-enricher.test.js tests/network-client.test.js tests/targeting-shortcut.test.js"
   },
   "dependencies": {
     "@pf2e/core": "1.0.0",
+    "lucide-react": "^1.84.0",
     "pixi.js": "^8.6.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"

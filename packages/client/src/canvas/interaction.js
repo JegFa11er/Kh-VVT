@@ -10,12 +10,14 @@
 
 import { Graphics } from "pixi.js";
 
+import SurfacesAndAuras from "@pf2e/core/src/Core/Rules/surfaces-and-auras.js";
 import {
   confirmAction,
   openActorSheet,
   openTokenHud,
 } from "../ui/overlays/dialog-service.js";
 import { showToast } from "../ui/toast.js";
+import { isTargetingShortcut } from "../ui/targeting-shortcut.js";
 
 const WALL_TOOLS = new Set([
   "normal",
@@ -27,6 +29,10 @@ const WALL_TOOLS = new Set([
 ]);
 
 const DRAW_TOOLS = new Set(["rect", "ellipse", "freehand"]);
+
+const SURFACE_TOOLS = new Set(["difficult", "greater", "hazardous"]);
+
+const TEMPLATE_TOOLS = new Set(["burst", "emanation", "cone", "line"]);
 
 export class InteractionLayer {
   constructor(app, viewport, layers = {}) {
@@ -40,6 +46,9 @@ export class InteractionLayer {
     this.lightLayer = layers.lightLayer || null;
     this.visionLayer = layers.visionLayer || null;
     this.fogLayer = layers.fogLayer || null;
+    this.surfaceLayer = layers.surfaceLayer || null;
+    this.templateLayer = layers.templateLayer || null;
+    this.getSceneId = layers.getSceneId || null;
     this.networkClient = layers.networkClient || null;
 
     // Marquee selection lives above every scene layer.
@@ -67,6 +76,22 @@ export class InteractionLayer {
     this._onWindowPointerUp = this._onWindowPointerUp.bind(this);
     this._rulerRmbPressed = false;
     this._lastRulerWaypointAt = 0;
+
+    // Step 7.1: keyboard targeting. `myTargets` mirrors the server-owned list
+    // for the local player; `onTargetsChange` is wired by `main.js` so the
+    // canvas reticle updates without a React re-render.
+    this.myTargets = new Set();
+    this.onTargetsChange = null;
+    this.hoveredWorldPoint = null;
+    this.hoveredTokenId = null;
+  }
+
+  /** Authoritative target list for the local player (from the room). */
+  setMyTargets(tokenIds) {
+    this.myTargets = new Set(
+      Array.isArray(tokenIds) ? tokenIds.filter((id) => typeof id === "string") : [],
+    );
+    return this.myTargets;
   }
 
   mount() {
@@ -240,6 +265,18 @@ export class InteractionLayer {
   _onWindowPointerUp(event) {
     if (event.button === 2) {
       this._rulerRmbPressed = false;
+      return;
+    }
+    // LMB release anywhere (including outside the canvas) must never leave a
+    // dangling measurement line.
+    if (
+      event.button === 0 &&
+      this.gesture === "ruler" &&
+      this.rulerLayer
+    ) {
+      this.rulerLayer.cancel();
+      this.gesture = null;
+      this._rulerRmbPressed = false;
     }
   }
 
@@ -253,6 +290,9 @@ export class InteractionLayer {
     this._cancelGesture();
     if (this.lightLayer) {
       this.lightLayer.setActiveCategory(this.activeCategory);
+    }
+    if (this.templateLayer) {
+      this.templateLayer.setActiveTool(this.activeSubTool, detail.distanceFeet);
     }
   }
 
@@ -269,6 +309,15 @@ export class InteractionLayer {
     if (this.lightLayer && typeof this.lightLayer.clearSelection === "function") {
       this.lightLayer.clearSelection();
     }
+    if (
+      this.surfaceLayer &&
+      typeof this.surfaceLayer.clearSelection === "function"
+    ) {
+      this.surfaceLayer.clearSelection();
+    }
+    if (this.templateLayer && typeof this.templateLayer.clearSelection === "function") {
+      this.templateLayer.clearSelection();
+    }
   }
 
   _notifySceneChanged() {
@@ -278,18 +327,177 @@ export class InteractionLayer {
     window.dispatchEvent(new CustomEvent("pf2e:scene-canvas-changed"));
   }
 
-  _onKeyDown(event) {
-    if (!this.activeCategory || event.key !== "Delete") {
+  /**
+   * Step 7.4: evaluate the completed drag path against the scene's surfaces.
+   * The event is consumed by the shell (main.js) which rolls the hazard,
+   * applies IWR to the linked actor and posts the chat card. The canvas itself
+   * never mutates actor HP.
+   */
+  _emitSurfaceMovement(startCell, endCell, tokenInfo) {
+    if (
+      typeof window === "undefined" ||
+      !startCell ||
+      !endCell ||
+      !tokenInfo ||
+      !this.grid
+    ) {
+      return null;
+    }
+    const steps = this.grid
+      .cellsBetween(startCell, endCell)
+      .map((cell) => ({ gridX: cell.col, gridY: cell.row }));
+    if (steps.length < 2) {
+      return null;
+    }
+    const surfaces =
+      this.surfaceLayer && typeof this.surfaceLayer.serialize === "function"
+        ? this.surfaceLayer.serialize()
+        : [];
+    const movement = SurfacesAndAuras.evaluateMovementPath({
+      steps: steps,
+      surfaces: Array.isArray(surfaces) ? surfaces : [],
+      widthSquares: Number(tokenInfo.widthSquares) || 1,
+      elevation: Number(tokenInfo.elevation) || 0,
+    });
+    const detail = {
+      tokenId: tokenInfo.id,
+      actorId: tokenInfo.actorId,
+      name: tokenInfo.name,
+      from: startCell,
+      to: endCell,
+      totalCostFeet: movement.totalCostFeet,
+      baseCostFeet: movement.baseCostFeet,
+      terrainExtraFeet: movement.terrainExtraFeet,
+      hazardTriggers: movement.hazardTriggers,
+      elevation: Number(tokenInfo.elevation) || 0,
+    };
+    window.dispatchEvent(new CustomEvent("pf2e:surface-movement", { detail }));
+    return detail;
+  }
+
+  /** Scene currently painted by the canvas (Step 6.9 surface persistence). */
+  _surfaceSceneId() {
+    return typeof this.getSceneId === "function" ? this.getSceneId() : null;
+  }
+
+  _createRemoteSurface(item) {
+    if (
+      !this.networkClient ||
+      !this.surfaceLayer ||
+      !item ||
+      typeof item.id !== "string"
+    ) {
       return;
     }
-    const target = event.target;
-    const tagName = target && target.tagName ? target.tagName : "";
+    this.networkClient
+      .createSurface(this._surfaceSceneId(), this.surfaceLayer.serializeItem(item))
+      .catch((error) => console.warn("[pf2e] surface create failed", error));
+  }
+
+  _updateRemoteSurface(item) {
     if (
-      tagName === "INPUT" ||
-      tagName === "TEXTAREA" ||
-      tagName === "SELECT" ||
-      (target && target.isContentEditable)
+      !this.networkClient ||
+      !this.surfaceLayer ||
+      !item ||
+      typeof item.id !== "string"
     ) {
+      return;
+    }
+    this.networkClient
+      .updateSurface(this._surfaceSceneId(), this.surfaceLayer.serializeItem(item))
+      .catch((error) => console.warn("[pf2e] surface update failed", error));
+  }
+
+  _deleteRemoteSurface(surfaceId = null) {
+    if (!this.networkClient) {
+      return;
+    }
+    this.networkClient
+      .deleteSurface(this._surfaceSceneId(), surfaceId)
+      .catch((error) => console.warn("[pf2e] surface delete failed", error));
+  }
+
+  _createRemoteTemplate(item) {
+    if (
+      !this.networkClient ||
+      !item ||
+      typeof item.id !== "string" ||
+      !this.templateLayer
+    ) {
+      return;
+    }
+    const serialized = this.templateLayer.serialize().find(
+      (entry) => entry.id === item.id,
+    );
+    if (!serialized) {
+      return;
+    }
+    this.networkClient
+      .createTemplate(this._surfaceSceneId(), serialized)
+      .catch((error) => console.warn("[pf2e] template create failed", error));
+  }
+
+  _updateRemoteTemplate(item) {
+    if (
+      !this.networkClient ||
+      !item ||
+      typeof item.id !== "string" ||
+      !this.templateLayer
+    ) {
+      return;
+    }
+    const serialized = this.templateLayer.serialize().find(
+      (entry) => entry.id === item.id,
+    );
+    if (!serialized) {
+      return;
+    }
+    this.networkClient
+      .updateTemplate(this._surfaceSceneId(), serialized)
+      .catch((error) => console.warn("[pf2e] template update failed", error));
+  }
+
+  _deleteRemoteTemplate(templateId = null) {
+    if (!this.networkClient) {
+      return;
+    }
+    this.networkClient
+      .deleteTemplate(this._surfaceSceneId(), templateId)
+      .catch((error) => console.warn("[pf2e] template delete failed", error));
+  }
+
+  _onKeyDown(event) {
+    if (!this.activeCategory) {
+      return;
+    }
+    const key = typeof event.key === "string" ? event.key : "";
+
+    // Step 7.1: T / Shift+T / Alt+T targeting shortcuts.
+    if (isTargetingShortcut(event)) {
+      if (event.altKey) {
+        // Alt+T (usually while the cursor is over empty space) clears targets.
+        if (this._clearTargets()) {
+          event.preventDefault();
+        }
+        return;
+      }
+      if (this._handleTargetKey(event.shiftKey === true)) {
+        event.preventDefault();
+      }
+      return;
+    }
+
+    if (key === "Escape") {
+      if (this._hasOpenModal()) {
+        return;
+      }
+      if (this._clearTargets()) {
+        event.preventDefault();
+      }
+      return;
+    }
+
+    if (key !== "Delete") {
       return;
     }
 
@@ -320,6 +528,26 @@ export class InteractionLayer {
       removed = this.lightLayer.deleteSelected();
       if (removed > 0) {
         this._notifySceneChanged();
+      }
+    } else if (
+      this.activeCategory === "surface" &&
+      this.surfaceLayer &&
+      typeof this.surfaceLayer.deleteSelected === "function"
+    ) {
+      const removedIds = this.surfaceLayer.deleteSelected();
+      removed = removedIds.length;
+      for (const surfaceId of removedIds) {
+        this._deleteRemoteSurface(surfaceId);
+      }
+    } else if (
+      this.activeCategory === "template" &&
+      this.templateLayer &&
+      typeof this.templateLayer.deleteSelected === "function"
+    ) {
+      const removedId = this.templateLayer.deleteSelected();
+      if (removedId) {
+        removed = 1;
+        this._deleteRemoteTemplate(removedId);
       }
     } else if (
       this.activeCategory === "token" &&
@@ -355,6 +583,81 @@ export class InteractionLayer {
     if (removed > 0) {
       event.preventDefault();
     }
+  }
+
+  /** Whether a blocking modal window is open (Escape must not steal it). */
+  _hasOpenModal() {
+    if (typeof document === "undefined" || !document.querySelector) {
+      return false;
+    }
+    return Boolean(
+      document.querySelector(".modal-backdrop") ||
+        document.querySelector('[role="dialog"][aria-modal="true"]'),
+    );
+  }
+
+  /** Topmost token under the last known cursor position. */
+  _hoveredToken() {
+    if (!this.tokenLayer || !this.hoveredWorldPoint) {
+      return null;
+    }
+    return this.tokenLayer.tokenAt(this.hoveredWorldPoint);
+  }
+
+  /**
+   * Apply the `T` shortcut to the hovered token.
+   *
+   * - `T` makes the token the only target; pressing it again clears the list.
+   * - `Shift+T` toggles the token, keeping several targets at once.
+   *
+   * @param {boolean} additive Shift is held
+   * @returns {boolean} whether anything changed
+   */
+  _handleTargetKey(additive) {
+    const token = this._hoveredToken();
+    if (!token) {
+      return false;
+    }
+    const tokenId = token.combatantId;
+    if (typeof tokenId !== "string" || tokenId === "") {
+      return false;
+    }
+
+    const next = new Set(this.myTargets);
+    if (additive) {
+      if (next.has(tokenId)) {
+        next.delete(tokenId);
+      } else {
+        next.add(tokenId);
+      }
+    } else if (next.size === 1 && next.has(tokenId)) {
+      next.clear();
+    } else {
+      next.clear();
+      next.add(tokenId);
+    }
+    this._applyTargets(Array.from(next));
+    return true;
+  }
+
+  _applyTargets(tokenIds) {
+    this.myTargets = new Set(tokenIds);
+    if (typeof this.onTargetsChange === "function") {
+      try {
+        this.onTargetsChange(Array.from(this.myTargets));
+      } catch (error) {
+        // The canvas must survive a broken target listener.
+      }
+    }
+    return true;
+  }
+
+  _clearTargets() {
+    if (this.myTargets.size === 0) {
+      return false;
+    }
+    this._applyTargets([]);
+    return true;
   }
 
   _onToolbarAction(event) {
@@ -395,6 +698,43 @@ export class InteractionLayer {
       });
     }
 
+    if (category === "surface" && tool === "damage-picker" && this.surfaceLayer) {
+      this.surfaceLayer.setDamageType(detail.damageType);
+    }
+
+    if (category === "surface" && tool === "clear" && this.surfaceLayer) {
+      confirmAction({
+        title: "Очистить поверхности",
+        message: "Удалить все поверхности на сцене?",
+        danger: true,
+      }).then((confirmed) => {
+        if (!confirmed) {
+          return;
+        }
+        this.surfaceLayer.clear();
+        this._deleteRemoteSurface(null);
+      });
+    }
+
+    if (category === "template") {
+      if (tool === "distance" && this.templateLayer) {
+        this.templateLayer.setDistance(detail.distanceFeet);
+      }
+      if (tool === "clear" && this.templateLayer) {
+        confirmAction({
+          title: "Очистить шаблоны",
+          message: "Удалить все шаблоны областей на сцене?",
+          danger: true,
+        }).then((confirmed) => {
+          if (!confirmed) {
+            return;
+          }
+          this.templateLayer.clear();
+          this._deleteRemoteTemplate(null);
+        });
+      }
+    }
+
     if (category === "light") {
       if (tool === "clear" && this.lightLayer) {
         confirmAction({
@@ -411,6 +751,11 @@ export class InteractionLayer {
       }
       if (tool === "darkness" && this.lightLayer) {
         this.lightLayer.setDarkness(detail.level);
+        // Step 8.1: darkness changes the personal sight radius, so the fog
+        // polygons are rebuilt right here on the discrete toolbar event.
+        if (this.visionLayer) {
+          this.visionLayer.refresh();
+        }
       }
       if (tool === "gm-vision" && this.lightLayer) {
         this.lightLayer.setGmVision(detail.enabled);
@@ -562,6 +907,12 @@ export class InteractionLayer {
         this.lightLayer.clearSelection();
       } else {
         this.lightLayer.selectInRect(rect);
+      }
+    } else if (category === "surface" && this.surfaceLayer) {
+      if (tiny) {
+        this.surfaceLayer.clearSelection();
+      } else {
+        this.surfaceLayer.selectItems(this.surfaceLayer.itemsInRect(rect));
       }
     }
   }
@@ -737,6 +1088,9 @@ export class InteractionLayer {
         if (this.wallLayer && this.wallLayer.doorAt(point)) {
           this._pauseCamera();
           this.wallLayer.handleDoorAction(point, 0);
+          // Open/closed state changes which rays pass: persist and rebuild LOS
+          // immediately (discrete event, never in the ticker).
+          this._notifySceneChanged();
           this.gesture = "door-click";
           return;
         }
@@ -744,6 +1098,62 @@ export class InteractionLayer {
         // Empty space starts a marquee instead of panning the camera; the
         // middle mouse button still pans.
         this._startMarquee(point);
+      }
+      return;
+    }
+
+    if (category === "surface") {
+      if (tool === "select" && this.surfaceLayer) {
+        if (doubleClick) {
+          const hit = this.surfaceLayer.itemAt(point);
+          if (hit) {
+            const pending = this.surfaceLayer.handleDoubleClick(point);
+            this._cancelGesture();
+            this._suppressClick = true;
+            if (pending && typeof pending.then === "function") {
+              pending
+                .then((updated) => {
+                  if (!updated) {
+                    return;
+                  }
+                  for (const item of updated) {
+                    this._updateRemoteSurface(item);
+                  }
+                })
+                .catch(() => {});
+            }
+            return;
+          }
+        }
+        const hit = this.surfaceLayer.selectAt(point);
+        if (!hit) {
+          this._startMarquee(point);
+        }
+        return;
+      }
+      if (SURFACE_TOOLS.has(tool) && this.surfaceLayer) {
+        this.surfaceLayer.begin(point, tool);
+        this.gesture = "surface";
+      }
+      return;
+    }
+
+    if (category === "template") {
+      if (tool === "select" && this.templateLayer) {
+        const hit = this.templateLayer.templateAt(point);
+        if (!hit) {
+          this.templateLayer.clearSelection();
+          return;
+        }
+        this._pauseCamera();
+        this.templateLayer.beginMove(point, hit);
+        this.gesture = "template-move";
+        return;
+      }
+      if (TEMPLATE_TOOLS.has(tool) && this.templateLayer) {
+        this._pauseCamera();
+        this.templateLayer.begin(point, tool);
+        this.gesture = "template";
       }
       return;
     }
@@ -816,6 +1226,13 @@ export class InteractionLayer {
 
   _onPointerMove(event) {
     const point = this._worldPoint(event);
+    // Step 7.1: remember the hovered token so the T shortcut works without
+    // clicking (and never steals the drag gesture).
+    this.hoveredWorldPoint = point;
+    this.hoveredTokenId =
+      this.tokenLayer && this.activeCategory !== "dice"
+        ? this.tokenLayer.tokenAt(point)?.combatantId || null
+        : null;
 
     // Polygon preview follows the cursor between clicks (no held gesture).
     if (
@@ -853,6 +1270,12 @@ export class InteractionLayer {
       this.lightLayer.update(point);
     } else if (this.gesture === "light-drag" && this.lightLayer) {
       this.lightLayer.updateSelect(point);
+    } else if (this.gesture === "surface" && this.surfaceLayer) {
+      this.surfaceLayer.update(point);
+    } else if (this.gesture === "template" && this.templateLayer) {
+      this.templateLayer.update(point);
+    } else if (this.gesture === "template-move" && this.templateLayer) {
+      this.templateLayer.updateMove(point);
     }
   }
 
@@ -881,14 +1304,31 @@ export class InteractionLayer {
         }
         showToast("Движение заблокировано препятствием");
       } else {
-        this.tokenLayer.endDrag(point);
+        // Capture the drag origin before `endDrag()` clears it; the surface
+        // engine needs the whole crossed-cell path, not just the endpoint.
+        const draggingToken = this.tokenLayer.dragToken || null;
+        const origin = this.tokenLayer.dragOrigin || null;
+        const movementInfo = draggingToken
+          ? this.tokenLayer.movementInfoFor(draggingToken)
+          : null;
+        const dropped = this.tokenLayer.endDrag(point);
+        if (origin && dropped) {
+          this._emitSurfaceMovement(
+            { col: origin.gridX, row: origin.gridY },
+            { col: dropped.col, row: dropped.row },
+            movementInfo,
+          );
+        }
         this._notifySceneChanged();
       }
       this._resumeCamera();
     } else if (gesture === "door-click") {
       this._resumeCamera();
     } else if (gesture === "ruler" && this.rulerLayer) {
+      // Step 6.9: the measurement only exists while LMB is held. Releasing the
+      // button clears the line and every intermediate waypoint immediately.
       this.rulerLayer.end(point);
+      this.rulerLayer.cancel();
     } else if (gesture === "draw" && this.drawLayer) {
       this.drawLayer.end(point);
       this._notifySceneChanged();
@@ -923,6 +1363,17 @@ export class InteractionLayer {
     } else if (gesture === "light-drag" && this.lightLayer) {
       this.lightLayer.endSelect();
       this._notifySceneChanged();
+    } else if (gesture === "surface" && this.surfaceLayer) {
+      const item = this.surfaceLayer.end(point);
+      this._createRemoteSurface(item);
+    } else if (gesture === "template" && this.templateLayer) {
+      const item = this.templateLayer.end(point);
+      this._createRemoteTemplate(item);
+      this._resumeCamera();
+    } else if (gesture === "template-move" && this.templateLayer) {
+      const item = this.templateLayer.endMove();
+      this._updateRemoteTemplate(item);
+      this._resumeCamera();
     } else if (gesture === "text-click" && this.drawLayer) {
       const press = this.textPress;
       const isClick =
@@ -975,6 +1426,13 @@ export class InteractionLayer {
     if (this.lightLayer) {
       this.lightLayer.cancelPreview();
       this.lightLayer.endSelect();
+    }
+    if (this.surfaceLayer) {
+      this.surfaceLayer.cancelPreview();
+    }
+    if (this.templateLayer) {
+      this.templateLayer.cancelPreview();
+      this.templateLayer.cancelMove();
     }
     this._resumeCamera();
     this.gesture = null;

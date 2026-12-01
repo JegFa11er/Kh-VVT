@@ -1,9 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useStore } from "./StoreContext.jsx";
+import MacroEditorModal from "./MacroEditorModal.jsx";
+import BasicActionsModal from "./BasicActionsModal.jsx";
+import UiIcon from "./icons/UiIcon.jsx";
 import { canAcceptDrag } from "./drag-payloads.js";
 import {
   HOTBAR_SLOT_KEYS,
+  createMacro,
   executeMacro,
   hotbarStorageKey,
   isTypingTarget,
@@ -13,6 +17,50 @@ import {
   saveHotbar,
   slotFromKeyboardEvent,
 } from "./hotbar-macros.js";
+import { formatMessage, useTranslation } from "./i18n.js";
+import { PLACEHOLDER_IMAGE, handleIconError, resolveIconPath } from "./icon-resolver.js";
+import { buildAttackRollPayload } from "./attack-targets.js";
+import { showToast } from "./toast.js";
+
+/** Emoji glyphs are rendered as text; real paths go through the icon resolver. */
+function isImageIcon(icon) {
+  if (typeof icon !== "string") {
+    return false;
+  }
+  const value = icon.trim();
+  if (value === "") {
+    return false;
+  }
+  return (
+    /^(?:https?:|\/|\.{0,2}\/|assets\/|icons\/|systems\/)/i.test(value) ||
+    /\.(?:png|jpe?g|svg|webp|gif)$/i.test(value)
+  );
+}
+
+/**
+ * Directory actor linked to a canvas token. Kept local to the hotbar because
+ * the BAM opener only needs the selected token's actor entry.
+ */
+function actorForToken(token, directories) {
+  if (!token) {
+    return null;
+  }
+  if (token.actorData && typeof token.actorData === "object") {
+    return token.actorData;
+  }
+  const actorId =
+    token.actorId ||
+    (token.combatantData && token.combatantData.actorId) ||
+    null;
+  if (!actorId) {
+    return null;
+  }
+  const entries =
+    directories && directories.actors && Array.isArray(directories.actors.entries)
+      ? directories.actors.entries
+      : [];
+  return entries.find((entry) => entry && entry.id === actorId) || null;
+}
 
 /**
  * Foundry-style bottom hotbar (Step 4.9).
@@ -25,7 +73,19 @@ import {
  * the active combatant's actor are highlighted during their turn.
  */
 export default function Hotbar() {
-  const { networkClient, activeRole, myUserId, combatState } = useStore();
+  const {
+    networkClient,
+    activeRole,
+    myUserId,
+    combatState,
+    directories,
+    users = [],
+    profiles = [],
+  } = useStore();
+  const { t } = useTranslation();
+
+  const tr = (key, fallback, values) =>
+    formatMessage(t(key, fallback), values);
 
   const storageKey = useMemo(
     () => hotbarStorageKey(myUserId, activeRole),
@@ -35,6 +95,9 @@ export default function Hotbar() {
   const [hotbar, setHotbar] = useState(() => loadHotbar(storageKey));
   const [notice, setNotice] = useState("");
   const [dropSlot, setDropSlot] = useState(null);
+  const [editorSlot, setEditorSlot] = useState(null);
+  const [slotMenu, setSlotMenu] = useState(null);
+  const [basicActions, setBasicActions] = useState(null);
   const barRef = useRef(null);
 
   // Switching characters/roles swaps the whole bar.
@@ -77,16 +140,128 @@ export default function Hotbar() {
     [commitHotbar, hotbar],
   );
 
+  const openEditor = useCallback((slot) => {
+    setSlotMenu(null);
+    setEditorSlot(slot);
+  }, []);
+
+  const saveScriptMacro = useCallback(
+    (data) => {
+      if (!editorSlot) {
+        return;
+      }
+      const macro = createMacro(data);
+      assignSlot(editorSlot, macro);
+      setNotice(
+        tr(
+          "PF2E.Platform.Hotbar.Pinned",
+          "Macro “{name}” pinned to slot {slot}.",
+          { name: macro.name, slot: editorSlot },
+        ),
+      );
+      setEditorSlot(null);
+    },
+    [assignSlot, editorSlot, tr],
+  );
+
+  const deleteEditorMacro = useCallback(() => {
+    if (!editorSlot) {
+      return;
+    }
+    clearSlot(editorSlot);
+    setEditorSlot(null);
+  }, [clearSlot, editorSlot]);
+
+  const openSlotMenu = useCallback((event, slot) => {
+    event.preventDefault();
+    event.stopPropagation();
+    setSlotMenu({
+      slot,
+      x: event.clientX || 0,
+      y: event.clientY || 0,
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!slotMenu) {
+      return undefined;
+    }
+    const handlePointerDown = (event) => {
+      const target = event.target;
+      if (
+        target &&
+        typeof target.closest === "function" &&
+        target.closest(".hotbar__slot-menu")
+      ) {
+        return;
+      }
+      setSlotMenu(null);
+    };
+    const handleKeyDown = (event) => {
+      if (event.key === "Escape") {
+        setSlotMenu(null);
+      }
+    };
+    window.addEventListener("pointerdown", handlePointerDown, true);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("pointerdown", handlePointerDown, true);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [slotMenu]);
+
   const runMacro = useCallback(
     (macro) => {
       if (!macro) {
         return;
       }
-      executeMacro(networkClient, macro).catch((error) => {
-        setNotice(error && error.message ? error.message : "Не удалось выполнить макрос.");
+      // Step 7.1: an attack macro asks the room for the degree of success
+      // against this player's current targets.
+      let roll = null;
+      const metaKind = macro.meta && macro.meta.kind ? macro.meta.kind : null;
+      const looksLikeAttack =
+        macro.type === "strike" &&
+        (metaKind === "attack" ||
+          (metaKind === null &&
+            typeof macro.actionId === "string" &&
+            !/:damage$/.test(macro.actionId)));
+      if (looksLikeAttack) {
+        const actor =
+          macro.actorId && directories?.actors?.entries
+            ? directories.actors.entries.find((entry) => entry.id === macro.actorId) ||
+              null
+            : null;
+        if (actor) {
+          roll = buildAttackRollPayload({
+            actor,
+            memberId:
+              myUserId ||
+              (typeof window !== "undefined" && window.pf2e?.network
+                ? window.pf2e.network.playerId
+                : null),
+            directories,
+          });
+        }
+      }
+      executeMacro(networkClient, macro, {
+        roll,
+        apiContext: {
+          directories,
+          role: activeRole,
+          myUserId,
+          showToast,
+          pf2eGlobal:
+            typeof window !== "undefined" && window.pf2e ? window.pf2e : null,
+        },
+      }).catch((error) => {
+        setNotice(
+          error && error.message
+            ? error.message
+            : t("PF2E.Platform.Hotbar.RunFailed", "Failed to run the macro."),
+        );
       });
     },
-    [networkClient],
+    [networkClient, directories, myUserId, activeRole, t],
   );
 
   // Keyboard shortcuts: 1–9 and 0. `slotFromKeyboardEvent` ignores modifiers
@@ -94,6 +269,10 @@ export default function Hotbar() {
   useEffect(() => {
     const handleKeyDown = (event) => {
       if (isTypingTarget(event.target)) {
+        return;
+      }
+      // A modal editor owns the keyboard until it closes.
+      if (editorSlot) {
         return;
       }
       const slot = slotFromKeyboardEvent(event);
@@ -109,7 +288,7 @@ export default function Hotbar() {
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [hotbar, runMacro]);
+  }, [hotbar, runMacro, editorSlot]);
 
   const encounter = combatState && combatState.encounter ? combatState.encounter : null;
   const activeCombatantId =
@@ -154,7 +333,12 @@ export default function Hotbar() {
     event.preventDefault();
     event.stopPropagation();
     assignSlot(slot, macro);
-    setNotice("Макрос «" + macro.name + "» закреплён на слоте " + slot + ".");
+    setNotice(
+      tr("PF2E.Platform.Hotbar.Pinned", "Macro “{name}” pinned to slot {slot}.", {
+        name: macro.name,
+        slot,
+      }),
+    );
   };
 
   /** Slot under a client-space point (used by the window-level fallback). */
@@ -217,7 +401,12 @@ export default function Hotbar() {
       }
       event.preventDefault();
       assignSlot(slot, macro);
-      setNotice("Макрос «" + macro.name + "» закреплён на слоте " + slot + ".");
+      setNotice(
+        tr("PF2E.Platform.Hotbar.Pinned", "Macro “{name}” pinned to slot {slot}.", {
+          name: macro.name,
+          slot,
+        }),
+      );
     };
 
     window.addEventListener("dragover", handleWindowDragOver);
@@ -226,10 +415,64 @@ export default function Hotbar() {
       window.removeEventListener("dragover", handleWindowDragOver);
       window.removeEventListener("drop", handleWindowDrop);
     };
-  }, [assignSlot, slotAtPoint]);
+  }, [assignSlot, slotAtPoint, tr]);
+
+  const selectedMacro = editorSlot ? hotbar[editorSlot] || null : null;
+
+  /** Open the BAM even when the profile has no character or selected token. */
+  const openBasicActions = () => {
+    if (basicActions) {
+      setBasicActions(null);
+      return;
+    }
+    const layer =
+      typeof window !== "undefined" && window.pf2e
+        ? window.pf2e.tokenLayer
+        : null;
+    const selectedIds =
+      layer && layer.selectedIds instanceof Set
+        ? Array.from(layer.selectedIds)
+        : [];
+    let actor = null;
+    let tokenId = null;
+
+    if (selectedIds.length > 0) {
+      tokenId = selectedIds[selectedIds.length - 1];
+      const token =
+        layer && layer.tokens && typeof layer.tokens.get === "function"
+          ? layer.tokens.get(tokenId)
+          : null;
+      actor = actorForToken(token, directories);
+    } else {
+      const profile =
+        (Array.isArray(users) ? users : []).find(
+          (entry) => entry && entry.id === myUserId,
+        ) ||
+        (Array.isArray(profiles) ? profiles : []).find(
+          (entry) => entry && entry.id === myUserId,
+        ) ||
+        null;
+      const characterId = profile && profile.characterId ? profile.characterId : null;
+      const entries =
+        directories && directories.actors && Array.isArray(directories.actors.entries)
+          ? directories.actors.entries
+          : [];
+      actor = characterId
+        ? entries.find((entry) => entry && entry.id === characterId) || null
+        : null;
+    }
+
+    setBasicActions({ actor, tokenId });
+  };
 
   return (
-    <div className="hotbar" role="toolbar" aria-label="Хотбар макросов" ref={barRef}>
+    <>
+    <div
+      className="hotbar"
+      role="toolbar"
+      aria-label={t("PF2E.Platform.Hotbar.Aria", "Macro hotbar")}
+      ref={barRef}
+    >
       {notice ? (
         <div className="hotbar__notice" role="status" aria-live="polite">
           {notice}
@@ -243,6 +486,30 @@ export default function Hotbar() {
             macro && activeActorId && macro.actorId === activeActorId,
           );
           const isDropTarget = dropSlot === slot;
+          const isScript = Boolean(macro && macro.type === "script");
+          const iconIsImage = Boolean(macro && isImageIcon(macro.icon));
+          const glyph = macro
+            ? iconIsImage
+              ? macroGlyph(macro.type)
+              : macro.icon || macroGlyph(macro.type)
+            : null;
+          const title = macro
+            ? tr(
+                "PF2E.Platform.Hotbar.FilledTitle",
+                "{name} — left-click to run, right-click for the menu",
+                { name: macro.name },
+              ) +
+              (isActiveTurn
+                ? t(
+                    "PF2E.Platform.Hotbar.ActiveTurnSuffix",
+                    " · this actor's turn",
+                  )
+                : "")
+            : tr(
+                "PF2E.Platform.Hotbar.EmptySlotTitle",
+                "Slot {slot} — click to create a script macro",
+                { slot },
+              );
           return (
             <button
               key={slot}
@@ -251,26 +518,32 @@ export default function Hotbar() {
               className={
                 "hotbar__slot" +
                 (macro ? " hotbar__slot--filled" : "") +
+                (isScript ? " hotbar__slot--script" : "") +
                 (isActiveTurn ? " hotbar__slot--active-turn" : "") +
                 (isDropTarget ? " hotbar__slot--drop" : "")
               }
-              title={
-                macro
-                  ? macro.name +
-                    (isActiveTurn ? " · ход этого актёра" : "") +
-                    " — ЛКМ: выполнить, ПКМ: очистить"
-                  : "Слот " + slot + " — перетащите сюда атаку, заклинание или навык"
-              }
+              title={title}
               aria-label={
                 macro
-                  ? "Макрос " + macro.name + " на слоте " + slot
-                  : "Пустой слот " + slot
+                  ? tr(
+                      "PF2E.Platform.Hotbar.MacroSlotAria",
+                      "Macro {name} on slot {slot}",
+                      { name: macro.name, slot },
+                    )
+                  : tr(
+                      "PF2E.Platform.Hotbar.EmptySlotAria",
+                      "Empty slot {slot}",
+                      { slot },
+                    )
               }
-              onClick={() => runMacro(macro)}
-              onContextMenu={(event) => {
-                event.preventDefault();
-                clearSlot(slot);
+              onClick={() => {
+                if (macro) {
+                  runMacro(macro);
+                } else {
+                  openEditor(slot);
+                }
               }}
+              onContextMenu={(event) => openSlotMenu(event, slot)}
               onDragOver={(event) => handleDragOver(event, slot)}
               onDragLeave={() => handleDragLeave(slot)}
               onDrop={(event) => handleDrop(event, slot)}
@@ -281,20 +554,26 @@ export default function Hotbar() {
               {macro ? (
                 <span className="hotbar__content">
                   <span className="hotbar__glyph" aria-hidden="true">
-                    {macroGlyph(macro.type)}
+                    {glyph ? <UiIcon name={glyph} size={16} /> : null}
                   </span>
-                  {macro.icon ? (
+                  {iconIsImage ? (
                     <img
                       className="hotbar__icon"
-                      src={macro.icon}
+                      src={resolveIconPath(macro.icon, {
+                        type: macro.documentType || macro.type,
+                        traits: macro.traits,
+                      })}
                       alt=""
                       loading="lazy"
-                      onError={(event) => {
-                        event.currentTarget.style.display = "none";
-                      }}
+                      onError={(event) => handleIconError(event, PLACEHOLDER_IMAGE)}
                     />
                   ) : null}
                   <span className="hotbar__name">{macro.name}</span>
+                </span>
+              ) : null}
+              {isScript ? (
+                <span className="hotbar__script-badge" aria-hidden="true">
+                  JS
                 </span>
               ) : null}
               {isActiveTurn ? (
@@ -303,7 +582,86 @@ export default function Hotbar() {
             </button>
           );
         })}
+        <button
+          type="button"
+          className="hotbar__basic-actions"
+          title={t(
+            "PF2E.Platform.BasicActions.HotbarTooltip",
+            "Макросы базовых действий",
+          )}
+          aria-label={t(
+            "PF2E.Platform.BasicActions.HotbarButton",
+            "Базовые действия",
+          )}
+          onClick={openBasicActions}
+        >
+          <span className="hotbar__basic-actions-glyph" aria-hidden="true">
+            <UiIcon name="action-1" size={18} />
+          </span>
+          <span className="hotbar__basic-actions-label">
+            {t("PF2E.Platform.BasicActions.HotbarButton", "Базовые действия")}
+          </span>
+        </button>
       </div>
     </div>
+
+    {slotMenu ? (
+      <div
+        className="context-menu hotbar__slot-menu"
+        role="menu"
+        aria-label={tr(
+          "PF2E.Platform.Hotbar.ContextMenu",
+          "Slot {slot} menu",
+          { slot: slotMenu.slot },
+        )}
+        style={{ left: slotMenu.x, top: slotMenu.y }}
+      >
+        <button
+          type="button"
+          role="menuitem"
+          className="context-menu__item"
+          onClick={() => openEditor(slotMenu.slot)}
+        >
+          <span className="context-menu__icon" aria-hidden="true">
+            <UiIcon name="file" size={15} />
+          </span>
+          {t("PF2E.Platform.Hotbar.EditScript", "Edit Script")}
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          className="context-menu__item context-menu__item--danger"
+          onClick={() => {
+            const slot = slotMenu.slot;
+            setSlotMenu(null);
+            clearSlot(slot);
+          }}
+        >
+          <span className="context-menu__icon" aria-hidden="true">
+            <UiIcon name="trash" size={15} />
+          </span>
+          {t("PF2E.Platform.Hotbar.ClearSlot", "Clear Slot")}
+        </button>
+      </div>
+    ) : null}
+
+    {editorSlot ? (
+      <MacroEditorModal
+        slot={editorSlot}
+        macro={selectedMacro}
+        onSave={saveScriptMacro}
+        onDelete={deleteEditorMacro}
+        onClose={() => setEditorSlot(null)}
+      />
+    ) : null}
+
+    {basicActions ? (
+      <BasicActionsModal
+        actor={basicActions.actor}
+        tokenId={basicActions.tokenId}
+        onClose={() => setBasicActions(null)}
+      />
+    ) : null}
+    </>
   );
 }

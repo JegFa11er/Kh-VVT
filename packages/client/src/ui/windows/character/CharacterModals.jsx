@@ -1,6 +1,8 @@
 import { useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 
+import { formatMessage, useTranslation } from "../../i18n.js";
+import UiIcon from "../../icons/UiIcon.jsx";
 import {
   ABILITIES,
   ACTION_COSTS,
@@ -18,11 +20,13 @@ import {
   SPELLCASTING_TYPES,
   TRADITIONS,
   iwrLabel,
+  languageLabel,
   nextEntryId,
   signed,
 } from "./character-data.js";
 
-export function ModalShell({ title, icon, onClose, children, footer, wide = false }) {
+export function ModalShell({ title, icon, onClose, children, footer, wide = false, shaded = false, headerProps = {}, className = "" }) {
+  const { t } = useTranslation();
   return createPortal(
     <div
       className="modal-backdrop pf2e-modal-backdrop"
@@ -34,21 +38,21 @@ export function ModalShell({ title, icon, onClose, children, footer, wide = fals
       }}
     >
       <section
-        className={"modal-window pf2e-modal" + (wide ? " pf2e-modal--wide" : "")}
+        className={"modal-window pf2e-modal" + (wide ? " pf2e-modal--wide" : "") + (shaded ? " is-window-shaded window--shaded" : "") + (className ? " " + className : "")}
         role="dialog"
         aria-modal="true"
         aria-label={title}
       >
-        <header className="modal-window__header">
+        <header className="modal-window__header" {...headerProps}>
           <h2 className="modal-window__title">
-            {icon ? <span aria-hidden="true">{icon}</span> : null} {title}
+            {icon ? <UiIcon name={icon} size={15} /> : null} {title}
           </h2>
           <button
             type="button"
             className="ui-window__close"
             onClick={onClose}
-            title="Закрыть"
-            aria-label="Закрыть"
+            title={t("PF2E.Platform.Sheet.CloseDialog", "Close")}
+            aria-label={t("PF2E.Platform.Sheet.CloseDialog", "Close")}
           >
             ×
           </button>
@@ -62,13 +66,26 @@ export function ModalShell({ title, icon, onClose, children, footer, wide = fals
 }
 
 const IWR_CATEGORY_META = {
-  immunities: { title: "Иммунитеты", icon: "🛡️" },
-  weaknesses: { title: "Слабости", icon: "💔" },
-  resistances: { title: "Сопротивления", icon: "🧱" },
+  immunities: {
+    title: "Иммунитеты",
+    titleKey: "PF2E.Platform.Sheet.Immunities",
+    icon: "🛡️",
+  },
+  weaknesses: {
+    title: "Слабости",
+    titleKey: "PF2E.Platform.Sheet.Weaknesses",
+    icon: "💔",
+  },
+  resistances: {
+    title: "Сопротивления",
+    titleKey: "PF2E.Platform.Sheet.Resistances",
+    icon: "🧱",
+  },
 };
 
 /** `templates/actors/iwr-editor.hbs` ported to React. */
 export function IwrEditorModal({ category, entries, onSave, onClose }) {
+  const { t, language } = useTranslation();
   const meta = IWR_CATEGORY_META[category] || IWR_CATEGORY_META.immunities;
   const options = IWR_TYPE_LISTS[category] || [];
   const [rows, setRows] = useState(() =>
@@ -128,17 +145,17 @@ export function IwrEditorModal({ category, entries, onSave, onClose }) {
 
   return (
     <ModalShell
-      title={meta.title}
+      title={t(meta.titleKey, meta.title)}
       icon={meta.icon}
       onClose={onClose}
       wide
       footer={
         <>
           <button type="button" className="ui-button" onClick={onClose}>
-            Отмена
+            {t("PF2E.Platform.Sheet.Cancel", "Cancel")}
           </button>
           <button type="button" className="ui-button ui-button--primary" onClick={commit}>
-            Сохранить
+            {t("PF2E.Platform.Sheet.Save", "Save")}
           </button>
         </>
       }
@@ -146,7 +163,7 @@ export function IwrEditorModal({ category, entries, onSave, onClose }) {
       <div className="pf2e-iwr-editor">
         <div className="pf2e-iwr-editor__new">
           <label className="pf2e-field">
-            <span>Тип</span>
+            <span>{t("PF2E.Platform.Sheet.FieldType", "Type")}</span>
             <select
               className="ui-input"
               value={draft.type}
@@ -154,17 +171,19 @@ export function IwrEditorModal({ category, entries, onSave, onClose }) {
                 setDraft((current) => ({ ...current, type: event.target.value }))
               }
             >
-              <option value="">— выберите тип —</option>
+              <option value="">
+                {t("PF2E.Platform.Sheet.SelectType", "— choose a type —")}
+              </option>
               {options.map((option) => (
                 <option key={option.value} value={option.value}>
-                  {option.label}
+                  {iwrLabel(option.value, language)}
                 </option>
               ))}
             </select>
           </label>
           {!isImmunity ? (
             <label className="pf2e-field pf2e-field--narrow">
-              <span>Значение</span>
+              <span>{t("PF2E.Platform.Sheet.Value", "Value")}</span>
               <input
                 className="ui-input"
                 type="number"
@@ -180,11 +199,14 @@ export function IwrEditorModal({ category, entries, onSave, onClose }) {
             </label>
           ) : null}
           <label className="pf2e-field">
-            <span>Исключения</span>
+            <span>{t("PF2E.Platform.Sheet.Exceptions", "Exceptions")}</span>
             <input
               className="ui-input"
               value={draft.exceptions}
-              placeholder="например: cold-iron"
+              placeholder={t(
+                "PF2E.Platform.Sheet.ExceptionsPlaceholder",
+                "e.g. cold-iron",
+              )}
               onChange={(event) =>
                 setDraft((current) => ({
                   ...current,
@@ -195,11 +217,14 @@ export function IwrEditorModal({ category, entries, onSave, onClose }) {
           </label>
           {isResistance ? (
             <label className="pf2e-field">
-              <span>Двойное против</span>
+              <span>{t("PF2E.Platform.Sheet.DoubleVs", "Double against")}</span>
               <input
                 className="ui-input"
                 value={draft.doubleVs}
-                placeholder="например: fire"
+                placeholder={t(
+                  "PF2E.Platform.Sheet.DoubleVsPlaceholder",
+                  "e.g. fire",
+                )}
                 onChange={(event) =>
                   setDraft((current) => ({
                     ...current,
@@ -215,7 +240,7 @@ export function IwrEditorModal({ category, entries, onSave, onClose }) {
             onClick={addDraft}
             disabled={!draft.type}
           >
-            + Добавить
+            {t("PF2E.Platform.Sheet.Add", "+ Add")}
           </button>
         </div>
 
@@ -224,7 +249,7 @@ export function IwrEditorModal({ category, entries, onSave, onClose }) {
             {rows.map((row, index) => (
               <div className="pf2e-iwr-editor__entry" key={index}>
                 <label className="pf2e-field">
-                  <span>Тип</span>
+                  <span>{t("PF2E.Platform.Sheet.FieldType", "Type")}</span>
                   <select
                     className="ui-input"
                     value={row.type}
@@ -232,14 +257,14 @@ export function IwrEditorModal({ category, entries, onSave, onClose }) {
                   >
                     {options.map((option) => (
                       <option key={option.value} value={option.value}>
-                        {option.label}
+                        {iwrLabel(option.value, language)}
                       </option>
                     ))}
                   </select>
                 </label>
                 {!isImmunity ? (
                   <label className="pf2e-field pf2e-field--narrow">
-                    <span>Значение</span>
+                    <span>{t("PF2E.Platform.Sheet.Value", "Value")}</span>
                     <input
                       className="ui-input"
                       type="number"
@@ -252,11 +277,11 @@ export function IwrEditorModal({ category, entries, onSave, onClose }) {
                   </label>
                 ) : null}
                 <label className="pf2e-field">
-                  <span>Исключения</span>
+                  <span>{t("PF2E.Platform.Sheet.Exceptions", "Exceptions")}</span>
                   <input
                     className="ui-input"
                     value={row.exceptions || ""}
-                    placeholder={`${iwrLabel(row.type)}…`}
+                    placeholder={`${iwrLabel(row.type, language)}…`}
                     onChange={(event) =>
                       updateRow(index, { exceptions: event.target.value })
                     }
@@ -264,7 +289,7 @@ export function IwrEditorModal({ category, entries, onSave, onClose }) {
                 </label>
                 {isResistance ? (
                   <label className="pf2e-field">
-                    <span>Двойное против</span>
+                    <span>{t("PF2E.Platform.Sheet.DoubleVs", "Double against")}</span>
                     <input
                       className="ui-input"
                       value={row.doubleVs || ""}
@@ -277,8 +302,8 @@ export function IwrEditorModal({ category, entries, onSave, onClose }) {
                 <button
                   type="button"
                   className="pf2e-icon-button pf2e-icon-button--danger"
-                  title="Удалить"
-                  aria-label="Удалить"
+                  title={t("PF2E.Platform.Sheet.Delete", "Delete")}
+                  aria-label={t("PF2E.Platform.Sheet.Delete", "Delete")}
                   onClick={() => removeRow(index)}
                 >
                   ✕
@@ -287,7 +312,9 @@ export function IwrEditorModal({ category, entries, onSave, onClose }) {
             ))}
           </div>
         ) : (
-          <p className="pf2e-empty">Записей пока нет.</p>
+          <p className="pf2e-empty">
+            {t("PF2E.Platform.Sheet.NoEntries", "No entries yet.")}
+          </p>
         )}
       </div>
     </ModalShell>
@@ -302,6 +329,7 @@ export function IwrEditorModal({ category, entries, onSave, onClose }) {
  * languages are listed first so a long roster stays usable.
  */
 export function LanguagesEditorModal({ languages, details, onSave, onClose }) {
+  const { t, language } = useTranslation();
   const [values, setValues] = useState(() => {
     const seen = new Set();
     for (const value of Array.isArray(languages) ? languages : []) {
@@ -320,19 +348,26 @@ export function LanguagesEditorModal({ languages, details, onSave, onClose }) {
   const selected = useMemo(() => new Set(values), [values]);
   const options = useMemo(() => {
     const query = search.trim().toLowerCase();
+    const localized = LANGUAGE_OPTIONS.map((entry) => ({
+      ...entry,
+      displayLabel: languageLabel(entry.value, language),
+    }));
     const matches = query === ""
-      ? LANGUAGE_OPTIONS
-      : LANGUAGE_OPTIONS.filter(
+      ? localized
+      : localized.filter(
           (entry) =>
-            entry.label.toLowerCase().includes(query) ||
+            entry.displayLabel.toLowerCase().includes(query) ||
             entry.value.includes(query),
         );
     return [...matches].sort((a, b) => {
       const selectedA = selected.has(a.value) ? 0 : 1;
       const selectedB = selected.has(b.value) ? 0 : 1;
-      return selectedA - selectedB || a.label.localeCompare(b.label, "ru");
+      return (
+        selectedA - selectedB ||
+        a.displayLabel.localeCompare(b.displayLabel, language === "en" ? "en" : "ru")
+      );
     });
-  }, [search, selected]);
+  }, [search, selected, language]);
 
   const toggleLanguage = (slug) => {
     setValues((current) =>
@@ -344,14 +379,14 @@ export function LanguagesEditorModal({ languages, details, onSave, onClose }) {
 
   return (
     <ModalShell
-      title="Языки"
-      icon="🗣️"
+      title={t("PF2E.Platform.Sheet.Languages", "Languages")}
+      icon="chat"
       onClose={onClose}
       wide
       footer={
         <>
           <button type="button" className="ui-button" onClick={onClose}>
-            Отмена
+            {t("PF2E.Platform.Sheet.Cancel", "Cancel")}
           </button>
           <button
             type="button"
@@ -366,7 +401,7 @@ export function LanguagesEditorModal({ languages, details, onSave, onClose }) {
               onClose();
             }}
           >
-            Сохранить
+            {t("PF2E.Platform.Sheet.Save", "Save")}
           </button>
         </>
       }
@@ -376,16 +411,34 @@ export function LanguagesEditorModal({ languages, details, onSave, onClose }) {
           <input
             className="ui-input"
             value={search}
-            placeholder="Поиск языка…"
-            aria-label="Поиск языка"
+            placeholder={t(
+              "PF2E.Platform.Sheet.SearchLanguage",
+              "Search languages…",
+            )}
+            aria-label={t(
+              "PF2E.Platform.Sheet.SearchLanguageAria",
+              "Search languages",
+            )}
             onChange={(event) => setSearch(event.target.value)}
           />
           <span className="pf2e-muted">
-            Выбрано: {values.length} / {LANGUAGE_OPTIONS.length}
+            {formatMessage(
+              t(
+                "PF2E.Platform.Sheet.LanguageSelectedCount",
+                "Selected: {count} / {total}",
+              ),
+              { count: values.length, total: LANGUAGE_OPTIONS.length },
+            )}
           </span>
         </div>
 
-        <ul className="pf2e-language-grid" aria-label="Доступные языки">
+        <ul
+          className="pf2e-language-grid"
+          aria-label={t(
+            "PF2E.Platform.Sheet.AvailableLanguages",
+            "Available languages",
+          )}
+        >
           {options.map((option) => (
             <li key={option.value}>
               <label
@@ -399,7 +452,7 @@ export function LanguagesEditorModal({ languages, details, onSave, onClose }) {
                   checked={selected.has(option.value)}
                   onChange={() => toggleLanguage(option.value)}
                 />
-                <span>{option.label}</span>
+                <span>{option.displayLabel || option.label}</span>
                 <span
                   className={
                     "pf2e-language-option__rarity pf2e-language-option__rarity--" +
@@ -407,12 +460,15 @@ export function LanguagesEditorModal({ languages, details, onSave, onClose }) {
                   }
                 >
                   {option.rarity === "common"
-                    ? "общий"
+                    ? t("PF2E.Platform.Sheet.RarityCommon", "common")
                     : option.rarity === "uncommon"
-                      ? "необыч."
+                      ? t(
+                          "PF2E.Platform.Sheet.RarityUncommon",
+                          "uncommon",
+                        )
                       : option.rarity === "rare"
-                        ? "редкий"
-                        : "тайный"}
+                        ? t("PF2E.Platform.Sheet.RarityRare", "rare")
+                        : t("PF2E.Platform.Sheet.RaritySecret", "secret")}
                 </span>
               </label>
             </li>
@@ -420,12 +476,20 @@ export function LanguagesEditorModal({ languages, details, onSave, onClose }) {
         </ul>
 
         <label className="pf2e-field">
-          <span>Дополнительные сведения</span>
+          <span>
+            {t(
+              "PF2E.Platform.Sheet.AdditionalDetails",
+              "Additional details",
+            )}
+          </span>
           <textarea
             className="ui-input"
             rows={3}
             value={notes}
-            placeholder="Языки, полученные от предыстории, классовых способностей…"
+            placeholder={t(
+              "PF2E.Platform.Sheet.LanguagesPlaceholder",
+              "Languages granted by the background, class feats…",
+            )}
             onChange={(event) => setNotes(event.target.value)}
           />
         </label>
@@ -435,6 +499,7 @@ export function LanguagesEditorModal({ languages, details, onSave, onClose }) {
 }
 
 export function SpeedsEditorModal({ speeds, onSave, onClose }) {
+  const { t } = useTranslation();
   const [values, setValues] = useState(() =>
     Object.fromEntries(
       SPEED_TYPES.map((type) => [
@@ -450,13 +515,13 @@ export function SpeedsEditorModal({ speeds, onSave, onClose }) {
 
   return (
     <ModalShell
-      title="Скорости"
-      icon="👣"
+      title={t("PF2E.Platform.Sheet.Speeds", "Speeds")}
+      icon="arrow"
       onClose={onClose}
       footer={
         <>
           <button type="button" className="ui-button" onClick={onClose}>
-            Отмена
+            {t("PF2E.Platform.Sheet.Cancel", "Cancel")}
           </button>
           <button
             type="button"
@@ -473,7 +538,7 @@ export function SpeedsEditorModal({ speeds, onSave, onClose }) {
               onClose();
             }}
           >
-            Сохранить
+            {t("PF2E.Platform.Sheet.Save", "Save")}
           </button>
         </>
       }
@@ -481,7 +546,10 @@ export function SpeedsEditorModal({ speeds, onSave, onClose }) {
       <div className="pf2e-speed-editor">
         {SPEED_TYPES.map((type) => (
           <label className="pf2e-field" key={type.key}>
-            <span>{type.label}, фт.</span>
+            <span>
+              {t(type.labelKey, type.label)},{" "}
+              {t("PF2E.Platform.Sheet.Feet", "ft.")}
+            </span>
             <input
               className="ui-input"
               type="number"
@@ -503,6 +571,7 @@ export function SpeedsEditorModal({ speeds, onSave, onClose }) {
 }
 
 export function AttributesEditorModal({ abilities, onSave, onClose }) {
+  const { t } = useTranslation();
   const [values, setValues] = useState(() =>
     Object.fromEntries(
       ABILITIES.map((ability) => {
@@ -515,13 +584,13 @@ export function AttributesEditorModal({ abilities, onSave, onClose }) {
 
   return (
     <ModalShell
-      title="Атрибуты персонажа"
-      icon="💪"
+      title={t("PF2E.Platform.Sheet.CharacterAttributes", "Character Attributes")}
+      icon="activity"
       onClose={onClose}
       footer={
         <>
           <button type="button" className="ui-button" onClick={onClose}>
-            Отмена
+            {t("PF2E.Platform.Sheet.Cancel", "Cancel")}
           </button>
           <button
             type="button"
@@ -538,7 +607,7 @@ export function AttributesEditorModal({ abilities, onSave, onClose }) {
               onClose();
             }}
           >
-            Сохранить
+            {t("PF2E.Platform.Sheet.Save", "Save")}
           </button>
         </>
       }
@@ -547,7 +616,8 @@ export function AttributesEditorModal({ abilities, onSave, onClose }) {
         {ABILITIES.map((ability) => (
           <label className="pf2e-field pf2e-attribute-editor__row" key={ability.key}>
             <span>
-              {ability.abbr} · {ability.label}
+              {t(ability.abbrKey, ability.abbr)} ·{" "}
+              {t(ability.labelKey, ability.label)}
             </span>
             <span className="pf2e-attribute-editor__controls">
               <input
@@ -563,8 +633,14 @@ export function AttributesEditorModal({ abilities, onSave, onClose }) {
                   }))
                 }
               />
-              <em title="Чистый модификатор характеристики (PF2e Remastered)">
-                мод. {signed(values[ability.key])}
+              <em
+                title={t(
+                  "PF2E.Platform.Sheet.PureModifierTitle",
+                  "Raw ability modifier (PF2e Remastered)",
+                )}
+              >
+                {t("PF2E.Platform.Sheet.ModShort", "mod.")}{" "}
+                {signed(values[ability.key])}
               </em>
             </span>
           </label>
@@ -576,6 +652,7 @@ export function AttributesEditorModal({ abilities, onSave, onClose }) {
 
 /** Foundry-style spellcasting entry setup ("Add spellcasting"). */
 export function SpellcastingSetupModal({ onSave, onClose }) {
+  const { t } = useTranslation();
   const [values, setValues] = useState({
     name: "",
     prepared: "prepared",
@@ -584,24 +661,36 @@ export function SpellcastingSetupModal({ onSave, onClose }) {
     ability: "int",
   });
 
+  const typeEntry = SPELLCASTING_TYPES.find(
+    (entry) => entry.value === values.prepared,
+  );
+  const traditionEntry = SPELLCASTING_TRADITIONS.find(
+    (entry) => entry.value === values.tradition,
+  );
   const derivedName =
     values.name.trim() !== ""
       ? values.name.trim()
-      : (SPELLCASTING_TYPES.find((entry) => entry.value === values.prepared)?.label ||
-          "Заклинания") +
+      : (typeEntry ? t(typeEntry.labelKey, typeEntry.label) : t(
+          "PF2E.Platform.Library.Category.Spells",
+          "Spells",
+        )) +
         " · " +
-        (SPELLCASTING_TRADITIONS.find((entry) => entry.value === values.tradition)?.label ||
-          values.tradition);
+        (traditionEntry
+          ? t(traditionEntry.labelKey, traditionEntry.label)
+          : values.tradition);
 
   return (
     <ModalShell
-      title="Новый набор заклинаний"
-      icon="✦"
+      title={t(
+        "PF2E.Platform.Sheet.NewSpellcastingSet",
+        "New Spellcasting Set",
+      )}
+      icon="sparkles"
       onClose={onClose}
       footer={
         <>
           <button type="button" className="ui-button" onClick={onClose}>
-            Отмена
+            {t("PF2E.Platform.Sheet.Cancel", "Cancel")}
           </button>
           <button
             type="button"
@@ -626,7 +715,7 @@ export function SpellcastingSetupModal({ onSave, onClose }) {
               onClose();
             }}
           >
-            Создать
+            {t("PF2E.Platform.Sheet.Create", "Create")}
           </button>
         </>
       }
@@ -636,7 +725,7 @@ export function SpellcastingSetupModal({ onSave, onClose }) {
         onSubmit={(event) => event.preventDefault()}
       >
         <label className="pf2e-field">
-          <span>Название (необязательно)</span>
+          <span>{t("PF2E.Platform.Sheet.NameOptional", "Name (optional)")}</span>
           <input
             className="ui-input"
             value={values.name}
@@ -647,7 +736,7 @@ export function SpellcastingSetupModal({ onSave, onClose }) {
           />
         </label>
         <label className="pf2e-field">
-          <span>Тип</span>
+          <span>{t("PF2E.Platform.Sheet.FieldType", "Type")}</span>
           <select
             className="ui-input"
             value={values.prepared}
@@ -657,20 +746,25 @@ export function SpellcastingSetupModal({ onSave, onClose }) {
           >
             {SPELLCASTING_TYPES.map((entry) => (
               <option key={entry.value} value={entry.value}>
-                {entry.label}
+                {t(entry.labelKey, entry.label)}
               </option>
             ))}
           </select>
         </label>
         <label className="pf2e-field">
-          <span>Мастерство</span>
+          <span>
+            {t("PF2E.Platform.Sheet.SpellcastingProfMode", "Proficiency")}
+          </span>
           <select
             className="ui-input"
             value={values.mode}
             disabled={values.prepared === "focus"}
             title={
               values.prepared === "focus"
-                ? "Набор фокусировки использует общий пул фокуса, а не мастерство атаки/DC"
+                ? t(
+                    "PF2E.Platform.Sheet.FocusSetModeHint",
+                    "A focus set uses the shared focus pool instead of attack/DC proficiency",
+                  )
                 : undefined
             }
             onChange={(event) =>
@@ -679,13 +773,15 @@ export function SpellcastingSetupModal({ onSave, onClose }) {
           >
             {SPELLCASTING_MODES.map((entry) => (
               <option key={entry.value} value={entry.value}>
-                {entry.label}
+                {t(entry.labelKey, entry.label)}
               </option>
             ))}
           </select>
         </label>
         <label className="pf2e-field">
-          <span>Магический обычай (традиция)</span>
+          <span>
+            {t("PF2E.Platform.Sheet.MagicTradition", "Magical Tradition")}
+          </span>
           <select
             className="ui-input"
             value={values.tradition}
@@ -695,13 +791,13 @@ export function SpellcastingSetupModal({ onSave, onClose }) {
           >
             {SPELLCASTING_TRADITIONS.map((entry) => (
               <option key={entry.value} value={entry.value}>
-                {entry.label}
+                {t(entry.labelKey, entry.label)}
               </option>
             ))}
           </select>
         </label>
         <label className="pf2e-field">
-          <span>Ключевой атрибут</span>
+          <span>{t("PF2E.Platform.Sheet.KeyAbility", "Key Ability")}</span>
           <select
             className="ui-input"
             value={values.ability}
@@ -711,7 +807,7 @@ export function SpellcastingSetupModal({ onSave, onClose }) {
           >
             {ABILITIES.map((ability) => (
               <option key={ability.key} value={ability.key}>
-                {ability.label}
+                {t(ability.labelKey, ability.label)}
               </option>
             ))}
           </select>
@@ -723,95 +819,270 @@ export function SpellcastingSetupModal({ onSave, onClose }) {
 
 const DEFAULT_FIELDS = {
   item: [
-    { key: "name", label: "Название", type: "text", required: true },
+    {
+      key: "name",
+      label: "Название",
+      labelKey: "PF2E.Platform.Sheet.FieldName",
+      type: "text",
+      required: true,
+    },
     {
       key: "type",
       label: "Тип",
+      labelKey: "PF2E.Platform.Sheet.FieldType",
       type: "select",
       options: [
-        { value: "weapon", label: "Оружие" },
-        { value: "armor", label: "Броня" },
-        { value: "equipment", label: "Снаряжение" },
-        { value: "consumable", label: "Расходник" },
-        { value: "treasure", label: "Сокровище" },
-        { value: "misc", label: "Прочее" },
+        {
+          value: "weapon",
+          label: "Оружие",
+          labelKey: "PF2E.Platform.Sheet.ItemTypeWeapon",
+        },
+        {
+          value: "armor",
+          label: "Броня",
+          labelKey: "PF2E.Platform.Sheet.ItemTypeArmor",
+        },
+        {
+          value: "equipment",
+          label: "Снаряжение",
+          labelKey: "PF2E.Platform.Sheet.ItemTypeEquipment",
+        },
+        {
+          value: "consumable",
+          label: "Расходник",
+          labelKey: "PF2E.Platform.Sheet.ItemTypeConsumable",
+        },
+        {
+          value: "treasure",
+          label: "Сокровище",
+          labelKey: "PF2E.Platform.Sheet.ItemTypeTreasure",
+        },
+        {
+          value: "misc",
+          label: "Прочее",
+          labelKey: "PF2E.Platform.Sheet.ItemTypeMisc",
+        },
       ],
     },
     {
       key: "carried",
       label: "Ношение",
+      labelKey: "PF2E.Platform.Sheet.FieldCarried",
       type: "select",
       options: CARRIED_STATUSES,
       defaultValue: "stowed",
     },
-    { key: "quantity", label: "Количество", type: "number", min: 0, defaultValue: 1 },
-    { key: "bulk", label: "Масса (L / число)", type: "text", defaultValue: "1" },
+    {
+      key: "quantity",
+      label: "Количество",
+      labelKey: "PF2E.Platform.Sheet.FieldQuantity",
+      type: "number",
+      min: 0,
+      defaultValue: 1,
+    },
+    {
+      key: "bulk",
+      label: "Масса (L / число)",
+      labelKey: "PF2E.Platform.Sheet.FieldBulk",
+      type: "text",
+      defaultValue: "1",
+    },
     {
       key: "category",
       label: "Категория брони",
+      labelKey: "PF2E.Platform.Sheet.FieldArmorCategory",
       type: "select",
       options: [
         { value: "", label: "—" },
-        { value: "unarmored", label: "Без брони" },
-        { value: "light", label: "Лёгкая" },
-        { value: "medium", label: "Средняя" },
-        { value: "heavy", label: "Тяжёлая" },
+        {
+          value: "unarmored",
+          label: "Без брони",
+          labelKey: "PF2E.Platform.Sheet.ArmorUnarmoredShort",
+        },
+        {
+          value: "light",
+          label: "Лёгкая",
+          labelKey: "PF2E.Platform.Sheet.ArmorLightShort",
+        },
+        {
+          value: "medium",
+          label: "Средняя",
+          labelKey: "PF2E.Platform.Sheet.ArmorMediumShort",
+        },
+        {
+          value: "heavy",
+          label: "Тяжёлая",
+          labelKey: "PF2E.Platform.Sheet.ArmorHeavyShort",
+        },
       ],
       defaultValue: "",
     },
-    { key: "acBonus", label: "Бонус КБ брони", type: "number", min: 0, defaultValue: 0 },
-    { key: "dexCap", label: "Лимит ЛВК (пусто = нет)", type: "text", defaultValue: "" },
+    {
+      key: "acBonus",
+      label: "Бонус КБ брони",
+      labelKey: "PF2E.Platform.Sheet.FieldAcBonus",
+      type: "number",
+      min: 0,
+      defaultValue: 0,
+    },
+    {
+      key: "dexCap",
+      label: "Лимит ЛВК (пусто = нет)",
+      labelKey: "PF2E.Platform.Sheet.FieldDexCap",
+      type: "text",
+      defaultValue: "",
+    },
     {
       key: "weaponCategory",
       label: "Категория оружия",
+      labelKey: "PF2E.Platform.Sheet.FieldWeaponCategory",
       type: "select",
       options: [
-        { value: "simple", label: "Простое" },
-        { value: "martial", label: "Воинское" },
-        { value: "advanced", label: "Экзотическое" },
-        { value: "unarmed", label: "Без оружия" },
+        {
+          value: "simple",
+          label: "Простое",
+          labelKey: "PF2E.Platform.Sheet.WeaponSimple",
+        },
+        {
+          value: "martial",
+          label: "Воинское",
+          labelKey: "PF2E.Platform.Sheet.WeaponMartial",
+        },
+        {
+          value: "advanced",
+          label: "Экзотическое",
+          labelKey: "PF2E.Platform.Sheet.WeaponAdvanced",
+        },
+        {
+          value: "unarmed",
+          label: "Без оружия",
+          labelKey: "PF2E.Platform.Sheet.WeaponUnarmed",
+        },
       ],
       defaultValue: "simple",
     },
-    { key: "damage", label: "Урон оружия", type: "text", defaultValue: "1d6" },
-    { key: "damageType", label: "Тип урона", type: "text", defaultValue: "slashing" },
-    { key: "traits", label: "Черты", type: "text" },
+    {
+      key: "damage",
+      label: "Урон оружия",
+      labelKey: "PF2E.Platform.Sheet.FieldWeaponDamage",
+      type: "text",
+      defaultValue: "1d6",
+    },
+    {
+      key: "damageType",
+      label: "Тип урона",
+      labelKey: "PF2E.Platform.Sheet.FieldDamageType",
+      type: "text",
+      defaultValue: "slashing",
+    },
+    {
+      key: "traits",
+      label: "Черты",
+      labelKey: "PF2E.Platform.Sheet.FieldTraits",
+      type: "text",
+    },
   ],
   strike: [
-    { key: "name", label: "Название атаки", type: "text", required: true },
-    { key: "attack", label: "Бонус атаки", type: "number", defaultValue: 0 },
-    { key: "damage", label: "Урон", type: "text", defaultValue: "1d6" },
-    { key: "damageType", label: "Тип урона", type: "text", defaultValue: "slashing" },
-    { key: "traits", label: "Черты", type: "text" },
+    {
+      key: "name",
+      label: "Название атаки",
+      labelKey: "PF2E.Platform.Sheet.FieldAttackName",
+      type: "text",
+      required: true,
+    },
+    {
+      key: "attack",
+      label: "Бонус атаки",
+      labelKey: "PF2E.Platform.Sheet.FieldAttackBonus",
+      type: "number",
+      defaultValue: 0,
+    },
+    {
+      key: "damage",
+      label: "Урон",
+      labelKey: "PF2E.Platform.Sheet.FieldDamage",
+      type: "text",
+      defaultValue: "1d6",
+    },
+    {
+      key: "damageType",
+      label: "Тип урона",
+      labelKey: "PF2E.Platform.Sheet.FieldDamageType",
+      type: "text",
+      defaultValue: "slashing",
+    },
+    {
+      key: "traits",
+      label: "Черты",
+      labelKey: "PF2E.Platform.Sheet.FieldTraits",
+      type: "text",
+    },
   ],
   action: [
-    { key: "name", label: "Название", type: "text", required: true },
+    {
+      key: "name",
+      label: "Название",
+      labelKey: "PF2E.Platform.Sheet.FieldName",
+      type: "text",
+      required: true,
+    },
     {
       key: "section",
       label: "Раздел",
+      labelKey: "PF2E.Platform.Sheet.FieldSection",
       type: "select",
       options: [
-        { value: "encounter", label: "Столкновение" },
-        { value: "exploration", label: "Исследование" },
-        { value: "downtime", label: "Свободное время" },
+        {
+          value: "encounter",
+          label: "Столкновение",
+          labelKey: "PF2E.Platform.Sheet.ActionEncounter",
+        },
+        {
+          value: "exploration",
+          label: "Исследование",
+          labelKey: "PF2E.Platform.Sheet.ActionExploration",
+        },
+        {
+          value: "downtime",
+          label: "Свободное время",
+          labelKey: "PF2E.Platform.Sheet.ActionDowntime",
+        },
       ],
       defaultValue: "encounter",
     },
     {
       key: "cost",
       label: "Стоимость",
+      labelKey: "PF2E.Platform.Sheet.FieldCost",
       type: "select",
       options: ACTION_COSTS,
       defaultValue: "1",
     },
-    { key: "traits", label: "Черты", type: "text" },
-    { key: "description", label: "Описание", type: "textarea" },
+    {
+      key: "traits",
+      label: "Черты",
+      labelKey: "PF2E.Platform.Sheet.FieldTraits",
+      type: "text",
+    },
+    {
+      key: "description",
+      label: "Описание",
+      labelKey: "PF2E.Platform.Sheet.FieldDescription",
+      type: "textarea",
+    },
   ],
   spell: [
-    { key: "name", label: "Название", type: "text", required: true },
+    {
+      key: "name",
+      label: "Название",
+      labelKey: "PF2E.Platform.Sheet.FieldName",
+      type: "text",
+      required: true,
+    },
     {
       key: "rank",
       label: "Круг",
+      labelKey: "PF2E.Platform.Sheet.FieldSpellRank",
       type: "select",
       options: SPELL_RANKS,
       defaultValue: "1",
@@ -819,39 +1090,93 @@ const DEFAULT_FIELDS = {
     {
       key: "tradition",
       label: "Традиция",
+      labelKey: "PF2E.Platform.Sheet.FieldTradition",
       type: "select",
       options: TRADITIONS,
       defaultValue: "arcane",
     },
-    { key: "actions", label: "Стоимость", type: "text", defaultValue: "2" },
-    { key: "description", label: "Описание", type: "textarea" },
+    {
+      key: "actions",
+      label: "Стоимость",
+      labelKey: "PF2E.Platform.Sheet.FieldCost",
+      type: "text",
+      defaultValue: "2",
+    },
+    {
+      key: "description",
+      label: "Описание",
+      labelKey: "PF2E.Platform.Sheet.FieldDescription",
+      type: "textarea",
+    },
   ],
   feat: [
-    { key: "name", label: "Название", type: "text", required: true },
+    {
+      key: "name",
+      label: "Название",
+      labelKey: "PF2E.Platform.Sheet.FieldName",
+      type: "text",
+      required: true,
+    },
     {
       key: "section",
       label: "Раздел",
+      labelKey: "PF2E.Platform.Sheet.FieldSection",
       type: "select",
       options: FEAT_SECTIONS.map((section) => ({
         value: section.id,
         label: section.label,
+        labelKey: section.labelKey,
       })),
       defaultValue: "class",
     },
-    { key: "level", label: "Уровень", type: "number", min: 1, defaultValue: 1 },
-    { key: "traits", label: "Черты", type: "text" },
+    {
+      key: "level",
+      label: "Уровень",
+      labelKey: "PF2E.Platform.Sheet.FieldLevel",
+      type: "number",
+      min: 1,
+      defaultValue: 1,
+    },
+    {
+      key: "traits",
+      label: "Черты",
+      labelKey: "PF2E.Platform.Sheet.FieldTraits",
+      type: "text",
+    },
   ],
   effect: [
-    { key: "name", label: "Название", type: "text", required: true },
-    { key: "description", label: "Описание", type: "textarea" },
+    {
+      key: "name",
+      label: "Название",
+      labelKey: "PF2E.Platform.Sheet.FieldName",
+      type: "text",
+      required: true,
+    },
+    {
+      key: "description",
+      label: "Описание",
+      labelKey: "PF2E.Platform.Sheet.FieldDescription",
+      type: "textarea",
+    },
   ],
   lore: [
-    { key: "name", label: "Название знания", type: "text", required: true },
+    {
+      key: "name",
+      label: "Название знания",
+      labelKey: "PF2E.Platform.Sheet.FieldLoreName",
+      type: "text",
+      required: true,
+    },
     {
       key: "rank",
       label: "Владение",
+      labelKey: "PF2E.Platform.Sheet.FieldProficiency",
       type: "select",
-      options: RANKS.map((rank) => ({ value: String(rank.value), label: rank.label })),
+      options: RANKS.map((rank) => ({
+        value: String(rank.value),
+        label: rank.label,
+        labelKey: rank.labelKey,
+      })),
       defaultValue: "1",
     },
   ],
@@ -859,6 +1184,7 @@ const DEFAULT_FIELDS = {
 
 /** Generic add/edit dialog reused by the nine sheet tabs. */
 export function EntryEditorModal({ kind, title, initial, onSave, onClose }) {
+  const { t } = useTranslation();
   const fields = DEFAULT_FIELDS[kind] || DEFAULT_FIELDS.item;
   const [values, setValues] = useState(() => {
     const next = {};
@@ -879,7 +1205,15 @@ export function EntryEditorModal({ kind, title, initial, onSave, onClose }) {
     }
     for (const field of fields) {
       if (field.required && String(values[field.key] || "").trim() === "") {
-        setError("Заполните поле «" + field.label + "».");
+        setError(
+          formatMessage(
+            t(
+              "PF2E.Platform.Sheet.FillField",
+              "Fill in the “{field}” field.",
+            ),
+            { field: t(field.labelKey, field.label) },
+          ),
+        );
         return;
       }
     }
@@ -901,16 +1235,16 @@ export function EntryEditorModal({ kind, title, initial, onSave, onClose }) {
 
   return (
     <ModalShell
-      title={title || "Новая запись"}
-      icon="✚"
+      title={title || t("PF2E.Platform.Sheet.NewRecord", "New Entry")}
+      icon="plus"
       onClose={onClose}
       footer={
         <>
           <button type="button" className="ui-button" onClick={onClose}>
-            Отмена
+            {t("PF2E.Platform.Sheet.Cancel", "Cancel")}
           </button>
           <button type="button" className="ui-button ui-button--primary" onClick={submit}>
-            Сохранить
+            {t("PF2E.Platform.Sheet.Save", "Save")}
           </button>
         </>
       }
@@ -918,7 +1252,7 @@ export function EntryEditorModal({ kind, title, initial, onSave, onClose }) {
       <form className="pf2e-entry-editor" onSubmit={submit}>
         {fields.map((field) => (
           <label className="pf2e-field" key={field.key}>
-            <span>{field.label}</span>
+            <span>{t(field.labelKey, field.label)}</span>
             {field.type === "select" ? (
               <select
                 className="ui-input"
@@ -932,7 +1266,9 @@ export function EntryEditorModal({ kind, title, initial, onSave, onClose }) {
               >
                 {field.options.map((option) => (
                   <option key={option.value} value={option.value}>
-                    {option.label}
+                    {option.labelKey
+                      ? t(option.labelKey, option.label)
+                      : option.label}
                   </option>
                 ))}
               </select>

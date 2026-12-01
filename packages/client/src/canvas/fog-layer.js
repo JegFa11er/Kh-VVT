@@ -37,7 +37,31 @@ const DEFAULT_FOG_HEIGHT = 1600;
 const FOG_SCENE_FALLBACK_KEY = "__scene__";
 
 function isValidPolygon(polygon) {
-  return Array.isArray(polygon) && polygon.length >= 3;
+  return (
+    Array.isArray(polygon) &&
+    polygon.length >= 3 &&
+    polygon.every(
+      (point) =>
+        point &&
+        typeof point === "object" &&
+        Number.isFinite(Number(point.x)) &&
+        Number.isFinite(Number(point.y)),
+    )
+  );
+}
+
+/**
+ * Accept either one polygon (`[{x,y}, …]`) or a list of polygons
+ * (`[[{x,y}, …], …]`) and return a clean polygon list.
+ */
+function toPolygonList(value) {
+  if (isValidPolygon(value)) {
+    return [value];
+  }
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return value.filter(isValidPolygon);
 }
 
 function polygonSignature(polygon) {
@@ -55,6 +79,10 @@ function polygonSignature(polygon) {
     hash >>>= 0;
   }
   return String(hash);
+}
+
+function polygonsSignature(polygons) {
+  return polygons.map(polygonSignature).join("|");
 }
 
 export class FogLayer extends Container {
@@ -177,6 +205,7 @@ export class FogLayer extends Container {
     this.emptyGraphics.label = "fog:clear-brush";
 
     this.currentPolygon = null;
+    this.currentPolygons = [];
     this._lastRevealSignature = "";
     this._persistTimer = null;
     this._loadGeneration = 0;
@@ -218,6 +247,7 @@ export class FogLayer extends Container {
     this._cancelPersistTimer();
     this._lastRevealSignature = "";
     this.currentPolygon = null;
+    this.currentPolygons = [];
     this._pendingVision = null;
     this.activeActorId = null;
     this._targetActorId = null;
@@ -337,6 +367,7 @@ export class FogLayer extends Container {
 
         this._lastRevealSignature = "";
         this.currentPolygon = null;
+        this.currentPolygons = [];
         this._renderLosMask();
         this._cancelPersistTimer();
 
@@ -522,39 +553,46 @@ export class FogLayer extends Container {
 
   /**
    * Update the current line-of-sight mask (the fully clear area around the
-   * selected token). No history is written here.
+   * viewer's tokens). No history is written here.
    *
-   * @param {Array<{x:number,y:number}>|null} polygon
+   * Accepts one polygon or the union of several observer polygons.
+   *
+   * @param {Array<{x:number,y:number}>|Array<Array<{x:number,y:number}>>|null} polygon
    */
   setCurrentVision(polygon) {
-    this.currentPolygon = isValidPolygon(polygon) ? polygon : null;
+    const polygons = toPolygonList(polygon);
+    this.currentPolygons = polygons;
+    this.currentPolygon = polygons.length > 0 ? polygons[0] : null;
     this._renderLosMask();
   }
 
   /**
-   * Permanently add a LOS polygon to the explored texture. Repeated calls with
-   * an identical polygon are skipped so idle refreshes do not schedule writes.
+   * Permanently add one or more LOS polygons to the explored texture. Repeated
+   * calls with identical polygons are skipped so idle refreshes do not
+   * schedule writes.
    *
-   * @param {Array<{x:number,y:number}>} polygon
+   * @param {Array<{x:number,y:number}>|Array<Array<{x:number,y:number}>>} polygon
    * @returns {boolean} true when the texture was actually updated
    */
   revealPolygon(polygon) {
-    if (!isValidPolygon(polygon)) {
+    const polygons = toPolygonList(polygon);
+    if (polygons.length === 0) {
       return false;
     }
-    const signature = polygonSignature(polygon);
+    const signature = polygonsSignature(polygons);
     if (signature === this._lastRevealSignature) {
       return false;
     }
     this._lastRevealSignature = signature;
 
-    const flat = [];
-    for (const point of polygon) {
-      flat.push(Number(point.x) || 0, Number(point.y) || 0);
-    }
-
     this.revealBrush.clear();
-    this.revealBrush.poly(flat).fill({ color: 0xffffff, alpha: 1 });
+    for (const shape of polygons) {
+      const flat = [];
+      for (const point of shape) {
+        flat.push(Number(point.x) || 0, Number(point.y) || 0);
+      }
+      this.revealBrush.poly(flat).fill({ color: 0xffffff, alpha: 1 });
+    }
 
     // `clear: false` is the whole point of the slice: every render stamps the
     // new polygon on top of the accumulated texture instead of resetting it.
@@ -576,7 +614,7 @@ export class FogLayer extends Container {
    * loading; the polygon is parked and replayed after the swap so the first
    * frame of the new token is already explored instead of black.
    *
-   * @param {Array<{x:number,y:number}>|null} polygon
+   * @param {Array<{x:number,y:number}>|Array<Array<{x:number,y:number}>>|null} polygon
    * @param {string|null} [actorId]
    */
   updateVision(polygon, actorId = undefined) {
@@ -586,22 +624,23 @@ export class FogLayer extends Container {
         : actorId === null
           ? null
           : this.activeActorId;
-    const valid = isValidPolygon(polygon);
+    const polygons = toPolygonList(polygon);
+    const valid = polygons.length > 0;
     const switching =
       this._targetActorId !== null &&
       this._targetActorId !== this.activeActorId;
     if (switching || (key && key !== this.activeActorId)) {
       this._pendingVision = {
         actorId: key || this._targetActorId,
-        polygon: valid ? polygon : null,
+        polygon: valid ? polygons : null,
       };
       this.setCurrentVision(null);
       return false;
     }
     this._pendingVision = null;
-    this.setCurrentVision(valid ? polygon : null);
+    this.setCurrentVision(valid ? polygons : null);
     if (valid) {
-      this.revealPolygon(polygon);
+      this.revealPolygon(polygons);
     }
     return valid;
   }
@@ -612,14 +651,21 @@ export class FogLayer extends Container {
       return;
     }
     mask.clear();
-    if (!isValidPolygon(this.currentPolygon)) {
+    const polygons = toPolygonList(
+      this.currentPolygons && this.currentPolygons.length > 0
+        ? this.currentPolygons
+        : this.currentPolygon,
+    );
+    if (polygons.length === 0) {
       return;
     }
-    const flat = [];
-    for (const point of this.currentPolygon) {
-      flat.push(Number(point.x) || 0, Number(point.y) || 0);
+    for (const polygon of polygons) {
+      const flat = [];
+      for (const point of polygon) {
+        flat.push(Number(point.x) || 0, Number(point.y) || 0);
+      }
+      mask.poly(flat).fill({ color: 0xffffff, alpha: 1 });
     }
-    mask.poly(flat).fill({ color: 0xffffff, alpha: 1 });
   }
 
   // ------------------------------------------------------------- persistence

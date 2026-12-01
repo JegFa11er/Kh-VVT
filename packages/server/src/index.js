@@ -1105,6 +1105,11 @@ wss.on("connection", function (ws) {
           image: payload.image,
           visibility: payload.visibility,
           card: payload.card,
+          damage: payload.damage,
+          save: payload.save,
+          roll: payload.roll,
+          // Phase 10.4: marks a Hero Point reroll so it cannot be rerolled again.
+          heroPoint: payload.heroPoint === true,
         });
         broadcastChatUpdate(session);
         return;
@@ -1158,12 +1163,41 @@ wss.on("connection", function (ws) {
       // handlers are intentionally permissive (all members) because directory
       // management is a shared world-building surface in this stub.
       if (type === "room:create-folder") {
-        session.createFolder(payload.kind, payload);
+        const folder = session.createFolder(payload.kind, payload);
+        send(ws, "room:folder-created", { folder: folder }, requestId);
+        return;
+      }
+
+      if (type === "room:update-folder") {
+        const folder = session.updateDirectoryFolder(
+          payload.kind,
+          payload.folderId,
+          payload.patch || {},
+        );
+        send(ws, "room:folder-updated", { folder: folder }, requestId);
+        return;
+      }
+
+      if (type === "room:reorder-directory") {
+        session.reorderDirectory(payload.kind, payload);
         return;
       }
 
       if (type === "room:create-scene") {
-        session.createDirectoryEntry("scenes", payload);
+        const entry = session.createDirectoryEntry("scenes", payload);
+        send(ws, "room:directory-created", { kind: "scenes", entry: entry }, requestId);
+        return;
+      }
+
+      // Step 7.1: token targeting. Each player owns a list of scene-token ids;
+      // the room stores it, broadcasts `room:targets-update` and prunes ids
+      // automatically when the token disappears from the scene.
+      if (type === "room:set-targets") {
+        session.setTargets(
+          member.id,
+          Array.isArray(payload.targets) ? payload.targets : [],
+          member.id,
+        );
         return;
       }
 
@@ -1189,9 +1223,8 @@ wss.on("connection", function (ws) {
         return;
       }
 
-      // Step 6.3: scene configuration (background image, grid size, outside
-      // colour). The server persists it on the scene entry and the standard
-      // `room:directories-update` broadcast keeps every client in sync.
+      // Phase 12.4: only the GM may change the complete scene/grid canvas
+      // configuration. The session normalizes, persists and broadcasts it.
       if (type === "room:update-scene") {
         if (member.role !== "gm") {
           throw new Error("Only the GM can configure scenes.");
@@ -1199,8 +1232,20 @@ wss.on("connection", function (ws) {
         session.updateSceneSettings(
           payload.sceneId,
           {
+            name: payload.name,
             img: payload.img,
+            gridType: payload.gridType,
             gridSize: payload.gridSize,
+            gridDistance: payload.gridDistance,
+            gridUnits: payload.gridUnits,
+            gridLineWidth: payload.gridLineWidth,
+            gridColor: payload.gridColor,
+            gridAlpha: payload.gridAlpha,
+            width: payload.width,
+            height: payload.height,
+            padding: payload.padding,
+            offsetX: payload.offsetX,
+            offsetY: payload.offsetY,
             backgroundColor: payload.backgroundColor,
           },
           member.id,
@@ -1212,6 +1257,58 @@ wss.on("connection", function (ws) {
         session.updateSceneCanvas(
           payload.sceneId,
           payload.canvas || {},
+          member.id,
+        );
+        return;
+      }
+
+      // Step 6.9: granular surface (terrain/effect) mutations. Each one
+      // persists `scenes[id].surfaces` and broadcasts the complete updated
+      // canvas, so clients re-render the Pixi layer without a React update.
+      if (type === "room:create-surface") {
+        session.createSurface(payload.sceneId, payload.surface || {}, member.id);
+        return;
+      }
+
+      if (type === "room:update-surface") {
+        session.updateSurface(payload.sceneId, payload.surface || {}, member.id);
+        return;
+      }
+
+      if (type === "room:delete-surface") {
+        session.deleteSurface(
+          payload.sceneId,
+          payload.surfaceId === undefined ? null : payload.surfaceId,
+          member.id,
+        );
+        return;
+      }
+
+      // Step 8.2: measured area templates. Each mutation persists the template
+      // list and broadcasts the complete scene canvas so the Pixi
+      // `TemplateLayer` stays in sync without touching React.
+      if (type === "room:create-template") {
+        session.createTemplate(
+          payload.sceneId,
+          payload.template || {},
+          member.id,
+        );
+        return;
+      }
+
+      if (type === "room:update-template") {
+        session.updateTemplate(
+          payload.sceneId,
+          payload.template || {},
+          member.id,
+        );
+        return;
+      }
+
+      if (type === "room:delete-template") {
+        session.deleteTemplate(
+          payload.sceneId,
+          payload.templateId === undefined ? null : payload.templateId,
           member.id,
         );
         return;
@@ -1243,7 +1340,8 @@ wss.on("connection", function (ws) {
         if (member.role !== "gm") {
           actorPayload.ownerId = member.id;
         }
-        session.createDirectoryEntry("actors", actorPayload);
+        const entry = session.createDirectoryEntry("actors", actorPayload);
+        send(ws, "room:directory-created", { kind: "actors", entry: entry }, requestId);
         return;
       }
 
@@ -1312,12 +1410,20 @@ wss.on("connection", function (ws) {
       }
 
       if (type === "room:create-item") {
-        session.createDirectoryEntry("items", payload);
+        const entry = session.createDirectoryEntry("items", payload);
+        send(ws, "room:directory-created", { kind: "items", entry: entry }, requestId);
+        return;
+      }
+
+      if (type === "room:update-item") {
+        session.updateDirectoryItem(payload.itemId, payload);
+        send(ws, "room:item-updated", { itemId: payload.itemId }, requestId);
         return;
       }
 
       if (type === "room:create-journal") {
-        session.createDirectoryEntry("journals", payload);
+        const entry = session.createDirectoryEntry("journals", payload);
+        send(ws, "room:directory-created", { kind: "journals", entry: entry }, requestId);
         return;
       }
 
@@ -1377,7 +1483,16 @@ wss.on("connection", function (ws) {
         if (!roles.canManageEncounter(member)) {
           throw new Error("Only the GM can advance the turn.");
         }
-        session.nextTurn(payload);
+        const result = session.nextTurn(payload);
+        if (
+          result &&
+          (result.surfaceHazard ||
+            result.dyingReminder ||
+            result.endOfTurn ||
+            result.effectsTicked)
+        ) {
+          broadcastChatUpdate(session);
+        }
         broadcastStateUpdate(session, {
           state: session.serializeState(),
           logEntries: session.combatLog.slice(),
@@ -1389,7 +1504,10 @@ wss.on("connection", function (ws) {
         if (!roles.canManageEncounter(member)) {
           throw new Error("Only the GM can rewind the turn.");
         }
-        session.previousTurn();
+        const result = session.previousTurn();
+        if (result && result.surfaceHazard) {
+          broadcastChatUpdate(session);
+        }
         broadcastStateUpdate(session, {
           state: session.serializeState(),
           logEntries: session.combatLog.slice(),

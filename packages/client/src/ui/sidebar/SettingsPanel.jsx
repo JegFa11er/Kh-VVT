@@ -4,6 +4,7 @@ import { formatMessage, useTranslation } from "../i18n.js";
 import { confirmAction } from "../overlays/dialog-service.js";
 import { useStore } from "../StoreContext.jsx";
 import { showToast } from "../toast.js";
+import UiIcon from "../icons/UiIcon.jsx";
 
 /** Step 6.4: query string that identifies the calling GM for HTTP routes. */
 function sessionQuery(networkClient) {
@@ -288,12 +289,12 @@ export default function SettingsPanel() {
         )}
 
         <button type="button" className="ui-button settings-panel__button" disabled>
-          {t("PF2E.Platform.Settings.GameSettings", "🎲 Game Settings")}
+          <UiIcon name="settings" size={14} /> {t("PF2E.Platform.Settings.GameSettings", "Game Settings")}
         </button>
         <button type="button" className="ui-button settings-panel__button" disabled>
           {t(
             "PF2E.Platform.Settings.ControlSettings",
-            "🎮 Control Settings",
+            "Control Settings",
           )}
         </button>
       </div>

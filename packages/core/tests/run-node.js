@@ -32,8 +32,20 @@ const suites = [
     register: require("./Rules/checks.test.js"),
   },
   {
+    name: "Core/Rules — Basic Action Macros",
+    register: require("./basic-actions.test.js"),
+  },
+  {
+    name: "Core/Rules — Linked Basic Action Effects",
+    register: require("./linked-effects.test.js"),
+  },
+  {
     name: "Core/Rules — Modifier Stacking",
     register: require("./Rules/modifiers.test.js"),
+  },
+  {
+    name: "Core/Rules — Attack Resolution & Target Degrees",
+    register: require("./Rules/attack-resolution.test.js"),
   },
   {
     name: "Core/Rules — Saving Throws, Skills & DCs",
@@ -42,6 +54,26 @@ const suites = [
   {
     name: "Core/Rules — Damage Types & IWR",
     register: require("./Rules/iwr.test.js"),
+  },
+  {
+    name: "Core/Rules — Damage Application & Basic Saves",
+    register: require("./damage-application.test.js"),
+  },
+  {
+    name: "Core/Rules — Dying, Wounded, Doomed & Recovery",
+    register: require("./dying-and-recovery.test.js"),
+  },
+  {
+    name: "Core/Rules — End of Turn, Degree Adjustments & RollTwice",
+    register: require("./end-of-turn-and-rolls.test.js"),
+  },
+  {
+    name: "Core/Rules — Effect Durations",
+    register: require("./effect-duration.test.js"),
+  },
+  {
+    name: "Core/Rules — Hero Points, Refocus & Rest",
+    register: require("./hero-points-and-rest.test.js"),
   },
   {
     name: "Core/Rules — Weapon Traits & Reach",
@@ -58,6 +90,22 @@ const suites = [
   {
     name: "Core/Grid — Flanking Geometry",
     register: require("./Grid/flanking.test.js"),
+  },
+  {
+    name: "Core/Rules — Tactical Position (Flanking & Cover)",
+    register: require("./tactical-position.test.js"),
+  },
+  {
+    name: "Core/Rules — Surfaces & Auras",
+    register: require("./surfaces-and-auras.test.js"),
+  },
+  {
+    name: "Core/Rules — Token Vision (LOS, Senses & Fog)",
+    register: require("./token-vision.test.js"),
+  },
+  {
+    name: "Core/Rules — Measured Templates (Burst, Emanation, Cone & Line)",
+    register: require("./measured-templates.test.js"),
   },
   {
     name: "Core/Entities — Conditions",
@@ -142,6 +190,30 @@ const suites = [
   {
     name: "Core/Encounter — Initiative & Round Cycle",
     register: require("./Encounter/encounter.test.js"),
+  },
+  {
+    name: "Core/Actor — NPC & Hazard Statblocks",
+    register: require("./npc-statblock.test.js"),
+  },
+  {
+    name: "Core/Rules — Damage & HP FlatModifiers, Alterations & Two-Hand",
+    register: require("./damage-and-alterations.test.js"),
+  },
+  {
+    name: "Core/Rules — Deadly/Fatal Crits, Shield Block & Fast Healing",
+    register: require("./crits-shield-fasthealing.test.js"),
+  },
+  {
+    name: "Core/Rules — Advanced Mechanics (Heighten, Crit Spec, Assurance, BattleForm)",
+    register: require("./advanced-mechanics.test.js"),
+  },
+  {
+    name: "Core/Rules — Extended Rule Elements",
+    register: require("./rule-elements-ext.test.js"),
+  },
+  {
+    name: "Core/Rules — Advanced Rule Elements (GrantItem, IWR, Senses & Speeds)",
+    register: require("./rule-elements-advanced.test.js"),
   },
   {
     name: "Core/State — Initiative, Serialization & Event Bus",

@@ -1,8 +1,92 @@
 # Handoff — PF2ERWeb (Foundry-like VTT)
 
+## Фаза 13.6 — Позиции HUD/чата и DnD сцен [ГОТОВО]
+- `packages/client/src/ui/styles.css`: `ActiveEffectsHUD` сдвинут на `right: 392px` при открытой правой панели и `58px` при свёрнутой; тосты занимают те же горизонтальные позиции, а при свёрнутой панели поднимаются на `bottom: 86px` и используют обратный flex-порядок над `FloatingChatInput`.
+- `packages/client/src/ui/sidebar/ChatToasts.jsx`: при свёрнутой панели порядок DOM развёрнут, чтобы новое сообщение находилось внизу стека над полем ввода, а предыдущие поднимались вверх.
+- `packages/client/src/ui/sidebar/DirectoryPanel.jsx`: сортировка записей/папок доступна и для `scenes`; локальный payload поддерживает `dragover`, где браузер блокирует чтение `DataTransfer`; глобальные `drop`/`dragend` сбрасывают подсветку и состояние перетаскивания.
+- `packages/server/src/room/encounter-session.js`: `moveEntry.targetIndex` разрешается относительно исходной целевой группы; при вставке после удаления переносимой записи индекс корректируется. Регрессионный сценарий перемещает `Test Hero` с позиции 2 на позицию 0 выше `345` и переносит сцену в папку.
+- `packages/server/tests/directories.test.js`: добавлена прямая проверка сортировки снизу вверх и перемещения сцены в папку; существующий WebSocket-сценарий также проверяет DnD-контракт `kind: "scenes"`.
+- `docs/ROADMAP.md`: шаг 13.6 отмечен `[x] ГОТОВО`.
+- Проверки: `npm run test:core` — **775/775**; `npm run test --workspace=@pf2e/server` — все наборы пройдены (включая директории **4/4**); `npm run test --workspace=@pf2e/client` — **177/177**; `npm run build --workspace=@pf2e/client` — успешно (**3055 модулей**, штатное предупреждение Vite о крупном чанке).
+
+## Фаза 13.5 — Парящие плитки активных эффектов [ГОТОВО]
+- `packages/client/src/ui/overlays/ActiveEffectsHUD.jsx`: убраны заголовок панели и нижняя подсказка; стадии, длительность и действия ЛКМ/ПКМ остаются в `title` каждой плитки. Класс `active-effects-hud--collapsed` перемещает столбец при свёрнутом сайдбаре.
+- `packages/client/src/ui/styles.css`: панель стала прозрачным контейнером без рамки, размытия, тени и прокрутки; эффекты/состояния отображаются отдельными квадратными плитками 42×42 px с собственным фоном, тенью и компактными бейджами.
+- `packages/client/src/ui/i18n.js`: добавлена локализованная подсказка ПКМ для снятия эффекта.
+- `docs/ROADMAP.md`: шаг 13.5 отмечен как `[x] ГОТОВО`.
+- Проверки: `npm run test --workspace=@pf2e/client` — **177/177**; `npm run build --workspace=@pf2e/client` — успешно (**3055 модулей**, штатное предупреждение Vite о крупном чанке; `packages/client/dist` пересобран).
+
+## Фаза 13.4 — Неблокирующий BAM и компактные капсулы окон [ГОТОВО]
+- `packages/client/src/ui/BasicActionsModal.jsx`: оверлей прозрачен и пропускает ввод холста, окно остаётся интерактивным; убрано закрытие кликом мимо и по `Escape`. Событие `pf2e:token-selection-change` обновляет выбранного актёра и его модификаторы в уже открытом BAM. Повторный клик по `◆` хотбара закрывает окно.
+- `packages/client/src/ui/styles.css`: общая `.window--shaded` сжимает заголовки всех перечисленных окон до капсулы шириной 180–340 px, скрывая содержимое, бейджи и вторичные кнопки; заголовки обрезают длинные названия через ellipsis.
+- `packages/client/src/ui/windows/useWindowShade.js`: размеры окна сохраняются и восстанавливаются при разворачивании; добавлен общий drag заголовка для окон, ранее не имевших собственного перемещения. Класс капсулы применён к CharacterSheet, NpcSheet, BasicActionsModal, CompendiumBrowser, JournalSheet, DirectoryItemModal, MacroEditorModal и SpellPreparationModal.
+- `docs/ROADMAP.md`: шаг 13.4 отмечен как `[x] ГОТОВО`.
+- Проверки: `npm run test --workspace=@pf2e/client` — **177/177**; `npm run build --workspace=@pf2e/client` — успешно (**3055 модулей**, стандартное предупреждение Vite о крупном чанке; `packages/client/dist` пересобран).
+
+## Фаза 13.3 — Компактное окно макросов базовых действий [ГОТОВО]
+- **Готовность:** наблюдаемый результат — модальное окно BAM можно перемещать за заголовок, сворачивать двойным кликом и изменять размер за правый нижний угол; 40 действий показываются компактными однострочными кнопками. PF2e-механики и сетевые контракты не менялись. Граница реализации — локальная позиция/геометрия окна и представление карточек BAM. Проверяемые сценарии — стартовая ширина до 1160 px и высота до 430 px над хотбаром, минимум размера 720×300 px (адаптивное ограничение на узком экране), drag, shade, resize, 4 колонки на широком окне, адаптация колонок при сужении. Уверенность перед реализацией: 97%.
+- `packages/client/src/ui/BasicActionsModal.jsx`: задано широкое и невысокое стартовое окно по центру горизонтали чуть выше хотбара; drag реализован pointer-событиями заголовка; оставлены двойной клик для `useWindowShade` и закрытие окна. Удалены цифра/glyph стоимости действия и нижняя подсказка.
+- `packages/client/src/ui/styles.css`: нативный resize за угол с minimum 720×300 px (адаптивные минимумы на узком viewport); сетка использует адаптивные колонки от 250 px. Основные кнопки — 28 px, иконки — 16 px, название и modifier в одну строку с ellipsis, MAP-кнопки — 22 px.
+- Проверки: `npm run test --workspace=@pf2e/client` — **177/177**; `npm run build --workspace=@pf2e/client` — успешно (**3055 модулей**, штатное предупреждение Vite о крупном чанке; `packages/client/dist` пересобран).
+- `docs/ROADMAP.md`: шаг 13.3 отмечен как `[x] ГОТОВО`.
+
+## Фаза 13.2 — Автоматические связанные эффекты BAM [ГОТОВО]
+- **Готовность:** наблюдаемый результат — автоэффекты BAM отображаются как d20-эффекты, их состояния отмечаются цепочкой и удаляются вместе с родителем. Источник соответствий действий/исходов — предоставленный `linked-effects.js`; определения механик не переизобретались. Граница реализации: автоматизация применяется к BAM-роллам и карточкам `take-cover`/`drop-prone`; обработка обычных не-BAM эффектов не менялась. Контракт — `actor.items` + `actor.system.conditions[].grantedByEffectId`, серверные `room:update-actor`/`room:directories-update`. Проверяемые сценарии — Grapple success/critSuccess, каскадное снятие без удаления независимого состояния, Frightened 1/2, Trip critFailure на инициатора. Уверенность перед реализацией: 98%.
+- `packages/core/src/Core/Rules/linked-effects.js`: добавлен предоставленный модуль разрешения спецификаций, применения родительских эффектов с дочерними состояниями и каскадного удаления; экспортирован как `Rules.LinkedEffects` из `packages/core/src/index.js`. `packages/core/tests/linked-effects.test.js` зарегистрирован в `tests/run-node.js`.
+- `packages/server/src/room/encounter-session.js`: результаты каждой цели `basic-action` и карточки `take-cover`/`drop-prone` автоматически разрешают и применяют BAM-эффект. Инициатор передаёт `actorId`; для self-эффектов сервер проверяет право Owner/GM, затем подготавливает персонажа, рассылает обновления актёра/директорий и планирует сохранение. Истёкшие эффекты каскадно удаляют состояния, связанные через `grantedByEffectId`.
+- `packages/client/src/ui/icons/UiIcon.jsx`, `ui/overlays/ActiveEffectsHUD.jsx`, `ui/styles.css`: добавлен компактный d20 с диагональной красно-зелёной заливкой, chain-бейдж на связанных состояниях и поясняющий tooltip. ПКМ по BAM-эффекту запускает `Rules.LinkedEffects.removeLinkedEffectFromActor()` и сохраняет новые `items` + `system.conditions` одним `room:update-actor`; обычное удаление эффектов сохранено. Карточка `drop-prone` больше не дублирует состояние клиентским прямым применением.
+- Тесты: core — **775/775**; server — **151 тест успешно**, включая автоналожение `take-cover`/`drop-prone` и интеграцию Grapple с каскадным истечением; client — **177/177**; сборка client — успешно (**3055 модулей**, обычное предупреждение Vite о размере чанка).
+- `docs/ROADMAP.md`: шаг 13.2 отмечен как `[x] ГОТОВО`, Фаза 13 переведена в `[ГОТОВО]`.
+
+## Фаза 13.1 — Тосты, физическая клавиша T и список действий BAM [ГОТОВО]
+- `packages/client/src/ui/styles.css` и `packages/client/src/ui/sidebar/ChatToasts.jsx`: уведомления чата позиционируются слева от правого сайдбара — `right: 376px` при открытой панели и `right: 56px` при свёрнутой; в мобильном breakpoint учитывается ширина панели. Нижний отступ — 16 px.
+- `packages/client/src/ui/BasicActionsModal.jsx` / `i18n.js`: убран тост о броске без выбранной цели; бросок продолжает отправляться без target DC. Верхний переключатель Agile удалён, MAP для Agile отображается у отдельных вариантов действий.
+- `packages/client/src/canvas/interaction.js` и `packages/client/src/ui/targeting-shortcut.js`: таргетинг определяется по физическому `event.code === "KeyT"`, работает при RU/EN раскладке, сохраняет Shift+T/Alt+T и игнорирует ввод в input/textarea/select/contenteditable. Добавлены unit-тесты клавиш.
+- `packages/core/src/Core/Rules/basic-actions.js`: Encounter-перечень заменён точным списком из 40 действий; standard/agile MAP зафиксирован как `[-5, -10]` / `[-4, -8]`. `BasicActionsModal.jsx` размещает действия в 4 колонки с заполнением сверху вниз. `basic-action-outcomes.js` содержит RU/EN исходы всех 40 записей, включая Point Out и Agile-варианты.
+- `packages/core/tests/basic-actions.test.js`: проверяет точный порядок/число действий, RU/EN имена и outcome-покрытие; добавлены проверки MAP. `packages/client/tests/targeting-shortcut.test.js` проверяет физический KeyT, обе раскладки, модификаторы и исключение текстовых полей.
+- `docs/ROADMAP.md`: Фаза 13 добавлена в список работ, 13.1 отмечен как [x] ГОТОВО.
+- Проверки: `npm run test:core` — **771/771**; `npm run test --workspace=@pf2e/server` — **144/144**; `npm run test --workspace=@pf2e/client` — **177/177**; `npm run build --workspace=@pf2e/client` — успешно (**3052 модуля**, стандартное предупреждение Vite о крупном чанке).
+
+## Фаза 12.5 — Цветные папки, сортировка директорий и полировка BAM [ГОТОВО]
+- `packages/server/src/room/encounter-session.js`: папки хранят валидный HEX `color` или `null`; реализованы `createDirectoryFolder()`, `updateDirectoryFolder()` и `reorderDirectory()`. Порядок папок/записей сохраняется при экспорте, импорте и записи `session.json`; перестановки запускают сохранение и `room:directories-update`.
+- `packages/server/src/index.js` и `packages/client/src/net/network-client.js`: WS `room:update-folder` и `room:reorder-directory`; payload для перестановки принимает `folderIds`, `entryIds` и/или `moveEntry`.
+- `packages/client/src/ui/sidebar/DirectoryPanel.jsx`: удалён отдельный заголовок «Без папки», корневые карточки показываются одним списком после папок. Создание/редактирование папки поддерживает палитру быстрых цветов, `<input type="color">` и сброс. Сортировка папок/сущностей использует `application/x-pf2e-dir-reorder`, сохраняя drag актёров/предметов на холст/лист.
+- BAM: кнопка хотбара всегда открывает модалку; без актёра modifier скрыт и используется чистый `/r 1d20` без КС. Цвета рангов: серый, синий, фиолетовый, бордовый, золотой с контрастным тёмным текстом. `BasicActionResultCard` выводит исход для каждой цели и раскрываемые все исходы; бросок без цели показывает полный список, карточка без броска — `summary`.
+- `packages/core/src/Core/Rules/basic-action-outcomes.js` содержит локализованные RU/EN summary и исходы для каждого `BASIC_ACTIONS`; `getBasicActionOutcomes()` доступен через `Rules.BasicActions`. Серверные `rollData` и `basic-action-card` сохраняют `actionId`.
+- Регрессии: `packages/server/tests/directories.test.js` проверяет цвет, persistence, WS reorder папок и перенос записей между папкой/корнем; `packages/client/tests/network-client.test.js` проверяет новые WS-контракты; core-тест проверяет описания всех действий.
+- Проверки: `npm run test:core` — **770/770**; `npm run test --workspace=@pf2e/server` — успешно; `npm run test --workspace=@pf2e/client` — **174/174**; `npm run build --workspace=@pf2e/client` — успешно (**3051 модуль**, осталось стандартное предупреждение Vite о крупном чанке). Фаза 12 завершена, общий прогресс — **100%**.
+
+## Фаза 12.2 — Светлая PF2e-тема и предметы
+- `packages/client/src/ui/styles.css`: добавлен слой дизайн-токенов белого/пихтово-зелёного интерфейса и стили листов персонажа/NPC, модальных окон, HUD, чата, хотбара, директории, списка игроков и лобби. Щит использует синий акцент `#1D4E89`; главные действия — пихтово-зелёные.
+- Иконки вкладок «Навыки»/«Эффекты» заменены на `book-open`/`sparkles`; `UiIcon` для незнакомого имени возвращает монохромную окружность, а не знак вопроса.
+- `Toolbar.jsx`: матрица кубиков вынесена в отдельное `diceMatrixOpen` и может оставаться открытой при смене инструмента холста.
+- `DirectoryPanel.jsx`: заголовки папок высотой 46 px раскрываются кликом по всей плашке; кнопка добавления не переключает папку. Карточки предметов открывают редактор и имеют DnD payload `{ type: "compendium-item", category: "directory-items", entry }`.
+- `DirectoryItemModal.jsx`: редактор имени/типа/уровня/иконки/признаков/массы/цены/урона/защиты/описания и `system.rules`. Массив Rule Elements проверяется на JSON-валидность, шаблоны `FlatModifier` и `RollOption` добавляются кнопками.
+- `network-client.js` и `server/src/index.js`: `updateDirectoryItem()` / `room:update-item`; `EncounterSession#updateDirectoryItem()` обновляет запись предмета, ставит сохранение сессии и рассылает `room:directories-update`.
+- `CharacterSheet.jsx`: DnD из пользовательской директории добавляет физический предмет в инвентарь, черту/заклинание — в соответствующий поток листа; прочие типы сохраняются как предметы актёра.
+- Регрессии: `packages/server/tests/directories.test.js` проверяет обновление данных и WS broadcast/ack; `packages/client/tests/network-client.test.js` проверяет контракт метода отправки. Проверки пройдены: core **770/770**, server **148/148**, client **172/172**; `npm run build --workspace=@pf2e/client` успешен (**3051 модуль**, `dist` обновлён).
+
+## Фаза 12.3 — Единая тёмная Foundry-тема и полупрозрачный HUD
+- `packages/client/src/ui/styles.css`: единый `:root` с тёмными токенами, терракотово-янтарным акцентом и синим акцентом щита; окна, листы персонажа/NPC, журнал, настройки, компендиум, Basic Actions, чат и директории переведены на тёмные поверхности без светлых фонов.
+- Хотбар, список игроков, левый тулбар и колонка вкладок правого сайдбара в покое полупрозрачны (0.55), полностью проявляются при наведении/фокусе; открытая правая панель остаётся непрозрачной.
+- Фон холста, новые/не настроенные сцены и предпросмотр настройки сцены используют `#0b0d11`. Переопределённый `backgroundColor` сцены сохранён; обновлены проверки default-сцены.
+- Toolbar и символьные вкладки листа используют монохромные SVG-иконки; `UiIcon` отображает `HelpCircle` для иконки-подсказки и монохромную окружность для неизвестного имени вместо текстового знака вопроса.
+- `docs/ROADMAP.md`: Фаза 12 актуализирована, 12.3 отмечен как [ГОТОВО].
+- Файлы: `packages/client/src/ui/styles.css`, `Toolbar.jsx`, `icons/UiIcon.jsx`, `windows/CharacterSheet.jsx`, `windows/character/CharacterTabs.jsx`, `canvas/background-layer.js`, `main.js`, `ui/sidebar/SceneConfigModal.jsx`, `packages/server/src/room/encounter-session.js`, `packages/server/tests/scenes.test.js`, `docs/ROADMAP.md`.
+- Проверки: `npm run test --workspace=@pf2e/client` — **172/172**; `npm run build --workspace=@pf2e/client` — успешно (**3051 модуль**, `dist` обновлён); `npm run test --workspace=@pf2e/server` — успешно (включая 10/10 тестов сцен).
+
+## Фаза 12.4 — Полные настройки сцены и сетки
+- `packages/server/src/room/encounter-session.js`: централизованная нормализация настроек сцены (тип, размер, дистанция/единицы, цвет/альфа/толщина, размеры, padding, offsets и background color) при создании/загрузке/обновлении сцен; `baseSceneCanvas` также сохраняет поля. Значения проверяются границами/enum/HEX и переживают `session.json` round-trip.
+- `packages/server/src/index.js`: `room:update-scene` принимает поля настроек только от GM; `EncounterSession#updateSceneSettings()` планирует сохранение, рассылает дерево директорий и для текущей сцены — свежий `room:scene-activated` (после которого штатно обновляется snapshot).
+- `packages/client/src/net/network-client.js`: `updateScene(sceneId, patch)` пересылает полный sparse patch, не теряя параметры сцены.
+- `packages/client/src/canvas/grid-layer.js` / `background-layer.js` / `main.js`: квадратная, пустая gridless и pointy-top odd/even hex-сетка; цвет/альфа/толщина, offsets, размеры и внешние padding-границы сцены. Активная сцена, GM-просмотр и обновления директорий/активации обновляют фон и сетку немедленно; размер изображения масштабируется к сохранённым ширине/высоте.
+- `packages/client/src/ui/sidebar/SceneConfigModal.jsx`: модалка `ModalShell` + `useWindowShade`, вкладки «Основное»/«Сетка», загрузка и preview изображения, размеры с блокировкой пропорций/натуральными размерами, поля геометрии, сетка и HEX/color controls. Все подписи добавлены в `PLATFORM_TRANSLATIONS` RU/EN; CSS использует тёмную Foundry-палитру.
+- Регрессии: `packages/server/tests/directories.test.js` проверяет defaults, WS-обновление, значения вне диапазона/некорректные enum и цвет, `room:scene-activated`, нормализованный persistence round-trip; `packages/client/tests/network-client.test.js` проверяет передачу всех параметров.
+- Проверки на момент завершения 12.4: core **770/770**, server — все наборы пройдены (включая scene settings и директории), client **173/173**; `npm run build --workspace=@pf2e/client` — успешно (**3051 модуль**, Vite сообщает только о существующем предупреждении крупного чанка). Тогда следующий шаг был 12.5; завершение записано ниже.
+
 ## 1. Архитектура и структура
 - Монорепозиторий npm workspaces:
-  * `packages/core` — эталонное чистое боевое ядро PF2e Remastered (CommonJS, 558 тестов, 0 падений).
+  * `packages/core` — эталонное чистое боевое ядро PF2e Remastered (CommonJS, 770 тестов, 0 падений).
   * `packages/server` — Node.js сервер (HTTP API + WebSocket /ws, хранилище компендиумов, сессии комнат).
   * `packages/client` — клиент на PixiJS v8 + React 19 + Vite (viewport, сетка, слой токенов, React-оверлей UI).
 
@@ -502,6 +586,15 @@
 - `EncounterSession.updateFog(sceneId, fogExploration, sourceMemberId)` сохраняет PNG на `scenes[id].fogExploration` (или `baseSceneFogExploration` для `sceneId: null`), ставит запись в очередь `_scheduleSave()` и рассылает `room:fog-update`. `resetFog()` обнуляет строку и рассылает `room:fog-reset`.
 - `sanitizeFogExploration()` принимает только `data:image/png;base64,…`, ограничивает 8 МБ, `null` разрешён; `sanitizePersistedFog()` терпимо читает старые/повреждённые файлы. `getSceneFog()` отдаёт сохранённый PNG; `snapshot()` добавляет `sceneFogExploration`, `activateScene()` — `fogExploration`.
 - Base64-строка не попадает в `getDirectories({ includeFog: false })`, поэтому `room:directories-update` и `session:snapshot().directories` остаются компактными; сохранение на диск по-прежнему использует полный `getDirectories()`. `saveToDisk()` пишет `baseSceneFogExploration`; `loadFromDisk()` восстанавливает его и сцены.
+
+## Фаза 12.1 — Dark VTT UI, Lucide и Window Shading
+
+- Добавлен `lucide-react` в workspace `@pf2e/client` и общий `packages/client/src/ui/icons/UiIcon.jsx`: тонкий монохромный контур, `currentColor`, специальные SVG-глифы PF2e для action economy, реакции и d20.
+- Заменены цветные эмодзи в панели инструментов, правой панели, хотбаре, чат-карточках, директориях, библиотеках, настройках, листах и связанных HUD на SVG-компоненты. Условия в React HUD используют Lucide; PixiJS получает безопасные текстовые глифы через `conditionGlyph()`.
+- Создан `ui/windows/useWindowShade.js`, интегрирован в CharacterSheet, NpcSheet, CompendiumBrowser, JournalSheet, BasicActionsModal, SpellPreparationModal и MacroEditorModal. Двойной клик по неинтерактивной части шапки и Chevron-кнопка переключают компактный режим; pointer-drag заголовков сохранён.
+- `styles.css`: добавлены графитовые дизайн-токены, янтарный акцент, тонкие скроллбары, компактные заголовки, стеклянные панели и стили shading.
+- Изменения ограничены UI клиента и документацией: правила, PixiJS-математика, DnD payload/handlers и сетевые контракты не менялись.
+- Проверка: `npm run test:core` — 769/769; `npm run test --workspace=@pf2e/server` — 148/148; `npm run test --workspace=@pf2e/client` — 171/171; суммарно 1088/1088. `npm run build --workspace=@pf2e/client` — успешно (предупреждение Vite только о крупном bundle chunk).
 - `index.js` обрабатывает `room:update-fog` и `room:reset-fog`. Клиент (`network-client.js`) получил `updateFog`, `resetFog`, `onFogUpdate`, `onFogReset`; входящие чужие обновления заменяют локальную текстуру, свои (`sourceMemberId === network.playerId`) игнорируются. Debounce сохранения — 2 с после последнего изменения.
 
 ### Тесты и проверка
@@ -1972,3 +2065,2747 @@ GET /api/compendiums/monsters/facets?lang=ru&type=npc
 - `packages/client/src/ui/styles.css`
 - `packages/client/tests/i18n.test.js`
 - `docs/HANDOFF.md`
+
+---
+
+# Шаг 6.9 (слой Поверхностей) — Эргономика листа, фикс линейки и Поверхности
+
+## Feature Readiness — Шаг 6.9 / Поверхности
+
+- **goal:** лист персонажа не разъезжается в двухколоночной сетке навыков;
+  короткие поля биографии вводятся напрямую и сохраняются по `onBlur`; линия
+  измерения исчезает сразу при отпускании ЛКМ; в левом HUD появляется
+  категория «Поверхности» с сеточными зонами трудной/опасной местности,
+  выбором типа урона и внутриигровым диалогом формулы/типа урона.
+- **pf2e_remaster_rule:** труднопроходимая местность удваивает стоимость
+  движения, очень труднопроходимая — утраивает; опасная местность наносит
+  указанный урон. PF2e Remastered использует типы урона (`fire`, `cold`,
+  `acid`, `electricity`, `sonic`, `poison`, физические, `bleed`, `mental`,
+  `spirit`, `void`, `vitality`, `force`, `untyped`). Конкретная математика
+  движения применяется боевым ядром; слой Поверхностей хранит и
+  визуализирует зоны, не подменяя `GridMap`.
+- **behavior_and_boundaries:** реализованы: CSS-фикс сетки навыков; прямые
+  инпуты/текстареа для Роста, Веса, Характера, Убеждений, Эдиктов, Анафем,
+  «Любит», «Не любит», «Коронные фразы»; богатый редактор с карандашом
+  оставлен только для Предыстории, Заметок, Союзников, Противников и
+  Организаций; автосброс линейки по `pointerup`; новый Pixi-слой
+  `SurfaceLayer` с рисованием прямоугольников по клеткам, выделением,
+  рамкой выбора и паттерном; React-диалог урона; WS-мутации поверхностей.
+  В этот срез не входят: автоматическое списание клеток движения/урона при
+  входе токена (зоны — данные для будущего тактического слоя), поворот/смена
+  типа уже нарисованной зоны, произвольные непрямоугольные формы.
+- **data_contracts:**
+  `scenes[sceneId].surfaces = [{ id, type, gridX, gridY, width, height,
+  damageFormula, damageType }]`, где `type ∈ difficult|greater|hazardous`,
+  координаты и размеры — целые клетки; базовый сцена хранит тот же массив в
+  `baseSceneCanvas.surfaces`; WS `room:create-surface { sceneId, surface }`,
+  `room:update-surface { sceneId, surface }`,
+  `room:delete-surface { sceneId, surfaceId }` (пустой id — очистить все);
+  ответ — `room:scene-canvas-update { sceneId, canvas, sourceMemberId, reason }`.
+- **acceptance_tests:** бейджи владения не выходят за карточку навыка при
+  ширине листа по умолчанию; название навыка обрезается многоточием; Рост и
+  Характер сохраняются без карандаша; Предыстория по-прежнему требует
+  карандаш; после отпускания ЛКМ `rulerLayer.visible === false` и
+  `waypoints.length === 0`; двойной клик по опасной зоне открывает диалог и
+  сохраняет `1d6` + `fire`; сервер сохраняет и перезагружает поверхность;
+  все клиенты получают обновлённый canvas.
+- **delegated_assumptions:** сервер принимает только прямоугольные
+  grid-aligned зоны; формула урона ограничена символами `0-9 d D + - * / ( )`
+  и длиной 60; тип урона не ограничивается серверным списком (клиентский
+  селектор — источник id); поверхности на базовой сцене поддерживаются так
+  же, как на сценарных.
+- **confidence:** 98%.
+
+## 1. Эргономика листа персонажа
+
+`packages/client/src/ui/styles.css`:
+
+- `.pf2e-skill-grid` переведён на
+  `grid-template-columns: repeat(2, minmax(0, 1fr))`; на узких экранах —
+  одна колонка;
+- у строки навыка `min-width: 0` и `overflow: hidden`, у названия —
+  `flex: 1 1 auto; min-width: 0; text-overflow: ellipsis; white-space: nowrap`;
+- кнопки d20, модификатор, `ACP`, способность и `RankSelect` получили
+  `flex-shrink: 0`; селектор ранга ограничен 108 px внутри сетки, поэтому
+  бейджи «ОБУЧЕН/ЭКСПЕРТ/…» больше не наезжают друг на друга и не вылезают
+  за контейнер.
+
+`packages/client/src/ui/windows/character/CharacterTabs.jsx`:
+
+- удалены старые `BiographyText`/`BiographyList` с карандашом;
+- добавлен `BiographyInline` — `<input>`/`<textarea>` + `CommitInput`/
+  `CommitTextarea`, сохранение по `onBlur`;
+- `BiographyRich` оставлен только для Предыстории, Заметок, Союзников,
+  Противников и Организаций;
+- Эдикты и Анафемы вводятся построчно в `textarea` и сохраняются массивом.
+
+## 2. Фикс линейки
+
+`packages/client/src/canvas/ruler-layer.js`:
+
+- `end(worldPoint)` фиксирует конечную клетку и вызывает `cancel()`;
+- `cancel()` очищает `waypoints`, `startCell/endCell`, графику и текст, а
+  также скрывает контейнер.
+
+`packages/client/src/canvas/interaction.js`:
+
+- `_onPointerUp` для жеста `ruler` вызывает `end()`; после этого линия и
+  промежуточные точки удалены;
+- глобальный capture-обработчик `_onWindowPointerUp` при отпускании ЛКМ вне
+  холста также сбрасывает жест и очищает линейку.
+
+## 3. Слой Поверхностей
+
+`packages/client/src/canvas/surface-layer.js` (новый):
+
+- `begin/update/end` рисуют прямоугольник от клетки начала до клетки конца
+  включительно; мировые координаты вычисляются из `grid.gridSize`, а в
+  `serialize()` уходят только целые `gridX/gridY/width/height`;
+- `difficult` — жёлтая заливка/сетчатый паттерн, `greater` — оранжевая,
+  `hazardous` — красная; у опасной зоны с формулой в центре показывается
+  подпись `1d6 огонь`;
+- `selectAt`, `itemsInRect`, `selectItems`, `_renderSelection` дают клик и
+  рамку выделения;
+- `handleDoubleClick` открывает `promptSurfaceDamage()` и применяет формулу и
+  тип ко всем выделенным зонам;
+- `serialize/loadState/clear/deleteSelected/renderAll` обеспечивают
+  сохранение, смену размера сетки и удаление.
+
+`packages/client/src/ui/damage-types.js` (новый): единый список типов урона,
+`normalizeDamageType`, `damageTypeLabel`, `damageTypeColor`.
+
+`packages/client/src/ui/Toolbar.jsx`:
+
+- порядок категорий: Токены → Рисование → Стены → **Поверхности** →
+  Освещение → Кубики;
+- инструменты: `select`, `difficult`, `greater`, `hazardous`,
+  `damage-picker` (палитра типов урона, по аналогии с цветом рисования),
+  `clear`;
+- выбранный тип урона показывается цветной точкой на кнопке и в статусе.
+
+`packages/client/src/ui/overlays/dialog-service.js` и `DialogHost.jsx`:
+
+- добавлен `SURFACE_EVENT` и `promptSurfaceDamage()`;
+- `SurfaceModal` — React-диалог с полем формулы и `<select>` типа урона,
+  Enter/Сохранить возвращает `{ formula, damageType }`, Escape/Отмена — `null`.
+
+`packages/client/src/canvas/interaction.js`:
+
+- категория `surface`: рисование жест-зон, клик-выделение, рамка,
+  двойной клик → диалог, Delete → удаление выделенных, `clear` → подтверждение
+  и `room:delete-surface` без id;
+- изменения уходят гранулярными WS-событиями; локальный слой не зависит от
+  React-состояния.
+
+`packages/client/src/main.js`:
+
+- `SurfaceLayer` вставлен между сеткой и рисунками;
+- `sceneCanvasPayload()`/`applySceneCanvas()` включают `surfaces`;
+- смена `gridSize` вызывает `surfaceLayer.renderAll()`;
+- `getSceneId: () => canvasSceneId()` передаётся в `InteractionLayer`.
+
+`packages/client/src/net/network-client.js`:
+
+- `createSurface`, `updateSurface`, `deleteSurface` → соответствующие
+  `room:*-surface`.
+
+`packages/server/src/room/encounter-session.js`:
+
+- `createEmptySceneCanvas()`/`sanitizeSceneCanvas()`/`getSceneCanvas()`/
+  `updateSceneCanvas()`/`createDirectoryEntry("scenes")` включают `surfaces`;
+- `sanitizeSurface()` ограничивает тип, координаты, размеры, формулу и тип
+  урона; `_surfaceSequence` восстанавливается из `session.json`;
+- `createSurface`, `updateSurface`, `deleteSurface` мутируют
+  `scenes[id].surfaces`, планируют сохранение и рассылают полный canvas.
+
+`packages/server/src/index.js`:
+
+- WS-обработчики `room:create-surface`, `room:update-surface`,
+  `room:delete-surface`.
+
+## 4. Проверка
+
+- Core: `npm run test:core` — **558/558**.
+- Server: `npm run test --workspace=@pf2e/server` — **106/106**, включая
+  `tests/surfaces.test.js` (create/update/delete, sanitize, persistence,
+  WebSocket broadcast).
+- Client: `npm run test --workspace=@pf2e/client` — **96/96**.
+- Build: `npm run build --workspace=@pf2e/client` — успешно, **814 модулей**.
+
+### Ручная проверка в dev
+
+1. `npm run start:server` + `npm run dev:client`.
+2. Лист персонажа → «Навыки»: при ширине окна по умолчанию две колонки,
+   бейджи владения не выходят за карточки, длинные названия обрезаются.
+3. Лист персонажа → «Биография»: Рост и Характер вводятся сразу и сохраняются
+   после ухода из поля; «Предыстория» открывается только по карандашу.
+4. Инструмент «Токены» → «Линейка»: зажать ЛКМ, поставить промежуточную точку
+   ПКМ, отпустить ЛКМ — линия и точки немедленно исчезают.
+5. Левый HUD: «Поверхности» → «Опасная местность», протянуть прямоугольник;
+   «Выделение» → двойной клик по зоне → `1d6` + «Огонь» → «Сохранить»;
+   подпись `1d6 Огонь` появляется в центре, а зона сохраняется в
+   `session.json` и видна второму клиенту.
+
+## 5. Изменённые файлы
+
+- `packages/client/src/ui/windows/character/CharacterTabs.jsx`
+- `packages/client/src/ui/styles.css`
+- `packages/client/src/ui/Toolbar.jsx`
+- `packages/client/src/ui/i18n.js`
+- `packages/client/src/ui/damage-types.js` (новый)
+- `packages/client/src/ui/overlays/dialog-service.js`
+- `packages/client/src/ui/overlays/DialogHost.jsx`
+- `packages/client/src/canvas/ruler-layer.js`
+- `packages/client/src/canvas/interaction.js`
+- `packages/client/src/canvas/surface-layer.js` (новый)
+- `packages/client/src/main.js`
+- `packages/client/src/net/network-client.js`
+- `packages/server/src/room/encounter-session.js`
+- `packages/server/src/index.js`
+- `packages/server/tests/scenes.test.js`
+- `packages/server/tests/surfaces.test.js` (новый)
+- `packages/server/package.json`
+- `docs/HANDOFF.md`, `docs/ROADMAP.md`
+
+## Step 6.10 — Изоляция выпадающего списка HUD и пути к иконкам компендиума
+
+### Feature Readiness
+
+- **goal**: выбор типа урона в левом HUD открывается поверх холста справа от
+  кнопки и не меняет ширину `.toolbar`; иконки предметов/заклинаний/черт
+  загружаются из `public/` по сохранённым путям `item.img`, а при отсутствии
+  файла заменяются на `item-placeholder.svg`.
+- **pf2e_remaster_rule**: N/A — платформенный слой (CSS/layout + загрузка
+  ассетов), правила PF2e Remastered не затрагиваются.
+- **behavior_and_boundaries**: исправлен только dropdown `damage-picker` в
+  категории «Поверхности». Палитра цветов рисования и матрица кубиков
+  оставлены без изменений. Серверные контракты, `session.json` и формат
+  `item.img` не менялись.
+- **data_contracts**: `item.img` / `spell.img` / `feat.img` — Foundry-пути без
+  ведущего слэша (`systems/pf2e/icons/...`, `icons/...`), а также допустимые
+  абсолютные URL (`/uploads/...`, `https://...`, `data:`/`blob:`).
+  `PLACEHOLDER_IMAGE = "/assets/ui/item-placeholder.svg"`.
+- **acceptance_tests**:
+  * ширина `.toolbar` до открытия списка — 99px, после — 99px (delta 0);
+  * у списка `position: absolute`, `left: 100%`, `top: 0`, `width: 200px`,
+    `max-height: 300px`, `overflow-y: auto`; левый край списка правее кнопки;
+  * `resolveIconPath("systems/pf2e/icons/ancestries/anadi.webp")` →
+    `/systems/pf2e/icons/ancestries/anadi.webp`;
+  * `resolveIconPath("")` → `/assets/ui/item-placeholder.svg`;
+  * ошибка загрузки один раз меняет `src` на плейсхолдер, повторный вызов
+    обработчика ничего не меняет (нет цикла запросов);
+  * `HEAD /assets/ui/item-placeholder.svg` → 200.
+- **delegated_assumptions**: none.
+- **confidence**: 98%.
+
+### 1. Выпадающий список типов урона
+
+`packages/client/src/ui/styles.css`:
+
+- `.toolbar__damage-palette` больше не участвует в потоке flex-колонки:
+  `position: absolute; top: 0; left: 100%; margin-left: 8px; z-index: 1`;
+- фиксированные `width: 200px` (`box-sizing: border-box`),
+  `max-height: 300px`, `overflow-y: auto`;
+- список выпадает вправо поверх холста и не влияет на ширину `.toolbar`;
+  `overscroll-behavior: contain` не даёт прокрутке списка прокручивать
+  страницу, добавлена тень для читаемости поверх канваса.
+
+`packages/client/src/ui/Toolbar.jsx` не менялся: разметка `toolbar__palette
+toolbar__damage-palette` уже была отдельным элементом, проблема была только в
+CSS-позиционировании.
+
+### 2. Пути к иконкам компендиума
+
+Новый общий модуль `packages/client/src/ui/icon-paths.js`:
+
+- `PLACEHOLDER_IMAGE` — единая константа плейсхолдера;
+- `resolveIconPath(path, fallback)` — добавляет ведущий `/` к Foundry-путям,
+  сохраняет абсолютные URL, `data:`/`blob:` и пути, уже начинающиеся с `/`;
+  пустое значение или не-строка дают плейсхолдер;
+- `handleIconError(event, fallback)` — подменяет битую иконку на плейсхолдер
+  ровно один раз (защита от бесконечного цикла, если плейсхолдер тоже
+  недоступен).
+
+Обновлены все места рендера иконок предметов/заклинаний/черт:
+
+- `packages/client/src/ui/CompendiumBrowser.jsx` — карточки и детальная
+  панель используют `resolveIconPath`, fallback через `onError` сохранён;
+- `packages/client/src/ui/windows/character/CharacterTabs.jsx` — портрет,
+  черты, strikes, инвентарь, заклинания и spellcasting entries;
+- `packages/client/src/ui/windows/character/ItemSheetModal.jsx` — иконка
+  предмета в шапке листа;
+- `packages/client/src/ui/windows/character/CompendiumSelectModal.jsx` —
+  списки выбора родословных/наследий/классов;
+- `packages/client/src/ui/windows/character/SpellPreparationModal.jsx` —
+  иконки заклинаний в подготовке;
+- `packages/client/src/ui/Hotbar.jsx` — путь иконки макроса.
+
+Пользователь копирует `icons/` и `systems/pf2e/icons/` в
+`packages/client/public/`; до копирования отсутствующие файлы автоматически
+заменяются плейсхолдером, интерфейс остаётся рабочим.
+
+### 3. Проверка
+
+- Client: `npm run test --workspace=@pf2e/client` — **96/96**.
+- Build: `npm run build --workspace=@pf2e/client` — успешно, **815 модулей**.
+- Dev (`npm run dev:client`, http://localhost:5173): измерение через
+  `getBoundingClientRect()` — ширина `.toolbar` до/после открытия списка
+  `99px → 99px`; список `position: absolute`, `width: 200px`,
+  `max-height: 300px`, `overflow-y: auto`, открывается правее кнопки.
+- Dev: `resolveIconPath` проверен на реальных путях
+  (`systems/pf2e/icons/...`, `icons/...`, `/uploads/...`, `https://...`, `""`);
+  `HEAD /assets/ui/item-placeholder.svg` → 200; повторный `onError` не меняет
+  `src` второй раз.
+
+### 4. Изменённые файлы
+
+- `packages/client/src/ui/icon-paths.js` (новый)
+- `packages/client/src/ui/styles.css`
+- `packages/client/src/ui/CompendiumBrowser.jsx`
+- `packages/client/src/ui/Hotbar.jsx`
+- `packages/client/src/ui/windows/character/CharacterTabs.jsx`
+- `packages/client/src/ui/windows/character/ItemSheetModal.jsx`
+- `packages/client/src/ui/windows/character/CompendiumSelectModal.jsx`
+- `packages/client/src/ui/windows/character/SpellPreparationModal.jsx`
+- `docs/HANDOFF.md`
+
+## Step 6.11 — Полная локализация Листа персонажа и вкладки «Библиотеки»
+
+### Feature Readiness
+
+- **goal**: при переключении языка на EN в Настройках вкладка «Библиотеки»
+  правого HUD и все восемь вкладок листа персонажа (вместе с открываемыми из
+  них модальными окнами) не содержат русских подписей.
+- **pf2e_remaster_rule**: N/A — платформенный слой локализации; правила,
+  формулы, DC и степени успеха PF2e Remastered не затрагиваются.
+- **behavior_and_boundaries**: переведены только строки интерфейса,
+  подставляемые через `t()`/`useTranslation()`. Пользовательские данные
+  (имена актёров, введённые вручную названия предметов/эффектов/наборов)
+  не переписываются. Для автосгенерированных ядром названий безоружного удара
+  («Без оружия») и наборов заклинаний («Подготовленные · Арканный»)
+  добавлено отображаемое EN-представление без изменения сохранённых данных.
+- **data_contracts**: `PLATFORM_TRANSLATIONS` в
+  `packages/client/src/ui/i18n.js`; `labelKey`/`abbrKey` в словарях
+  `character-data.js` (`ABILITIES`, `SAVES`, `RANKS`, `SIZES`,
+  `SPEED_TYPES`, `ACTION_COSTS`, `SPELL_RANKS`, `FEAT_SECTIONS`,
+  `TRADITIONS`, `CARRIED_STATUSES`, `ITEM_GROUPS`, `SPELLCASTING_*`);
+  `iwrLabel(type, language)`, `languageLabel(value, language)`,
+  `conditionLabel(value, language)`, `spellcastingEntryDisplayName(entry, language)`.
+- **acceptance_tests**:
+  * EN: заголовок библиотеки — `COMPENDIUM PACKS`, папки — `Character Creation`
+    и `Gamemaster Tools`, каталоги — `Actions/Spells/Feats/Equipment/Bestiary`,
+    счётчики — `N entries`;
+  * EN: левая колонка листа — `Current`, `Max`, `Temp HP`, `Mod.`, `Saves`,
+    `Fortitude`, `Reflex`, `Will`, `Immunities`, `Weaknesses`,
+    `Resistances`, `Edit`, `None`;
+  * EN: шапка листа — `Unowned`, `Player: {name}`, `Player Character`,
+    `level N`, `Ancestry not selected`, `Class not selected`, `Level`, `XP`;
+  * EN: сокращения атрибутов — `STR/DEX/CON/INT/WIS/CHA`;
+  * EN: все 30 названий состояний и все 119 языков в модальных списках
+    отображаются по-английски;
+  * EN: `iwrLabel("bludgeoning", "en") === "Bludgeoning"`,
+    `languageLabel("common", "en") === "Common"`,
+    `conditionLabel("off-guard", "en") === "Off-Guard"`;
+  * RU: прежние русские подписи сохраняются.
+- **delegated_assumptions**: none.
+- **confidence**: 98%.
+
+### 1. Вкладка «Библиотеки»
+
+`packages/client/src/ui/sidebar/LibraryPanel.jsx`:
+
+- подключён `useTranslation()`;
+- заголовок, папки, названия каталогов, счётчик и состояния
+  загрузки/ошибки/недоступности выводятся через `t()` и `formatMessage()`.
+
+Новые ключи: `PF2E.Platform.Library.*`.
+
+### 2. Лист персонажа
+
+`packages/client/src/ui/windows/CharacterSheet.jsx`:
+
+- переведены шапка, бейдж владения, статусы сохранения/чтения, левая колонка
+  HP/AC/Perception/Initiative/Saves/IWR, расчёт КБ, заголовок листа,
+  имя/родословная/класс, уровень и опыт, размеры листа;
+- `sensesFromSystem(system, t)` возвращает локализованные названия чувств;
+- IWR-теги используют `iwrLabel(type, language)`.
+
+`packages/client/src/ui/windows/character/character-data.js`:
+
+- добавлены `labelKey`/`abbrKey` для всех словарей листа;
+- добавлены полные EN-словари IWR (включая материалы, типы урона, состояния и
+  признаки), 119 языков и 30 состояний;
+- добавлены `conditionLabel()` и `spellcastingEntryDisplayName()`.
+
+### 3. Вкладки и модальные окна
+
+`packages/client/src/ui/windows/character/CharacterTabs.jsx`:
+
+- `useTranslation()` добавлен в `CharacterTab`, `InventoryTab`, `SpellsTab`,
+  `FeatsTab`, `EffectsTab`, `RankSelect`, `FeatCard`,
+  `SpellcastingEntryCard`, `BlindRollButton`, `RankBadge`, `InlineDescription`;
+- переведены «Основа», «Бой», «Инвентарь», «Заклинания», «Черты», «Навыки»,
+  «Эффекты»; `formatMessage()` используется для составных строк
+  (`{count} entries`, `Level {level}`, `Attack {value}` и т.п.);
+- ранги владения, размеры, скорости, типы действий, круг заклинаний, традиции,
+  группы инвентаря и состояния берутся из `labelKey`;
+- названия безоружного удара и автосгенерированных наборов заклинаний
+  локализуются только на отображении, persisted-данные не меняются.
+
+`CharacterModals.jsx`, `AttributeBuilderModal.jsx`, `ItemSheetModal.jsx`,
+`SpellPreparationModal.jsx`, `CompendiumSelectModal.jsx`:
+
+- все заголовки, кнопки, подписи полей, placeholder'ы, пустые состояния и
+  сообщения об ошибках переведены;
+- `DEFAULT_FIELDS` получили `labelKey`; опции селектов используют
+  `labelKey` или локализованные `iwrLabel`/`languageLabel`;
+- таблица правил предмета (`RULE_LABELS`) хранит ключи перевода.
+
+### 4. Проверка
+
+- Client: `npm run test --workspace=@pf2e/client` — **96/96**.
+- Build: `npm run build --workspace=@pf2e/client` — успешно, **815 модулей**.
+- Dev (`npm run dev:client`, http://localhost:5173):
+  * EN в Настройках → `LIBRARIES` показывает `COMPENDIUM PACKS`,
+    `Character Creation`, `Gamemaster Tools`,
+    `Actions/Spells/Feats/Equipment/Bestiary` и `N entries`;
+  * все 8 вкладок листа (`Character`, `Combat`, `Inventory`, `Spells`,
+    `Feats`, `Skills`, `Effects`, `Biography`) проверены через `innerText`
+    контейнера `.pf2e-sheet-content`: кириллица в UI отсутствует;
+  * модальные окна IWR, языков, Attribute Builder, Entry Editor, Item Sheet,
+    Preparation Book и Compendium Select проверены аналогично — кириллицы нет;
+  * счётчики, названия состояний, 119 языков и IWR-типы отображаются
+    по-английски.
+
+### 5. Изменённые файлы
+
+- `packages/client/src/ui/i18n.js`
+- `packages/client/src/ui/sidebar/LibraryPanel.jsx`
+- `packages/client/src/ui/windows/CharacterSheet.jsx`
+- `packages/client/src/ui/windows/character/character-data.js`
+- `packages/client/src/ui/windows/character/CharacterTabs.jsx`
+- `packages/client/src/ui/windows/character/CharacterModals.jsx`
+- `packages/client/src/ui/windows/character/AttributeBuilderModal.jsx`
+- `packages/client/src/ui/windows/character/ItemSheetModal.jsx`
+- `packages/client/src/ui/windows/character/SpellPreparationModal.jsx`
+- `packages/client/src/ui/windows/character/CompendiumSelectModal.jsx`
+- `docs/HANDOFF.md`
+
+## Step 6.12 — Умный маппер иконок (Icon Path Resolver)
+
+### Feature Readiness
+
+- **goal**: отсутствующие в проекте пути ядра Foundry (`icons/...`) больше не
+  дают битые картинки: компендиум, лист персонажа, инвентарь, заклинания,
+  хотбар и директории показывают реальные иконки из
+  `packages/client/public/systems/pf2e/icons/`, а при полном отсутствии
+  совпадения — тематический/типовой дефолт или `item-placeholder.svg`.
+- **pf2e_remaster_rule**: N/A — платформенный слой загрузки ассетов; правила,
+  формулы, DC и степени успеха PF2e Remastered не затрагиваются.
+- **behavior_and_boundaries**: изменён только путь отображения (`src`).
+  Сохранённые `img` в `session.json`, серверные контракты и данные компендиума
+  не переписываются. Абсолютные URL (`/uploads/...`, `https://...`,
+  `data:`/`blob:`) и уже существующие `systems/pf2e/icons/...` сохраняются.
+  Сцены и пользовательские загрузки не перемаппируются.
+- **data_contracts**: `resolveIconPath(rawImg, { type, traits })` в
+  `packages/client/src/ui/icon-resolver.js`; `ICON_THEMES` (29 тематических
+  правил), `DEFAULT_TYPE_ICONS` (42 типа документов),
+  `PLACEHOLDER_IMAGE = "/assets/ui/item-placeholder.svg"`.
+  `icon-paths.js` оставлен как re-export для обратной совместимости.
+  `handleIconError(event, fallback)` по-прежнему подменяет битый `src` на
+  плейсхолдер ровно один раз.
+- **acceptance_tests**:
+  * `resolveIconPath("systems/pf2e/icons/spells/fireball.webp")` →
+    `/systems/pf2e/icons/spells/fireball.webp`;
+  * `resolveIconPath("icons/magic/fire/beam-jet-stream-embers.webp")` →
+    `/systems/pf2e/icons/spells/fireball.webp`;
+  * `resolveIconPath("icons/consumables/potions/bottle-bubbling-blue.webp")` →
+    `/systems/pf2e/icons/equipment/consumables/potions/healing-potion.webp`;
+  * `resolveIconPath("icons/weapons/swords/sword-guard.webp")` →
+    `/systems/pf2e/icons/equipment/weapons/longsword.webp`;
+  * `icons/unknown/mystery.webp` + `type: "spell"` →
+    `/systems/pf2e/icons/default-icons/spell.svg`;
+  * неизвестный тип → `/assets/ui/item-placeholder.svg`;
+  * каждый путь из `ICON_THEMES` и `DEFAULT_TYPE_ICONS` проходит
+    `fs.existsSync` в `packages/client/public/`.
+- **delegated_assumptions**: none.
+- **confidence**: 99%.
+
+### 1. Маппер `icon-resolver.js`
+
+Новый модуль `packages/client/src/ui/icon-resolver.js`:
+
+- перед написанием карты просканирован реальный каталог
+  `packages/client/public/systems/pf2e/icons/` (`spells`, `equipment`,
+  `actions`, `features`, `conditions`, `default-icons` и др.);
+- пустой `img`, `mystery-man.svg` и `item-placeholder.svg` уходят в фолбэк по
+  типу документа;
+- `systems/pf2e/icons/...` нормализуется ведущим слэшем и возвращается как
+  есть;
+- `icons/...` и `/icons/...` маппятся по ключевым словам пути и `traits`
+  (`fire`/`flame`, `ice`/`frost`/`cold`, `lightning`/`storm`/`air`,
+  `nature`/`vine`/`plant`/`earth`, `water`/`acid`, `heal`/`holy`/`light`/`sun`,
+  `death`/`necro`/`shadow`, `mental`/`mind`/`eye`/`illusion`,
+  `shield`/`ward`/`protect`, `potion`/`elixir`, `scroll`/`book`/`wand`/`staff`,
+  `sword`/`axe`/`bow`/`dagger`/`spear`/`mace`,
+  `armor`/`helm`/`boots`/`ring`/`amulet`/`cloak`);
+- при отсутствии тематического совпадения используется
+  `systems/pf2e/icons/default-icons/<type>.svg` (`spell`, `weapon`, `armor`,
+  `shield`, `equipment`, `consumable`, `feat`, `action`, `ancestry`,
+  `heritage`, `background`, `class`, `npc`, `hazard`, `condition`, `effect`,
+  `deity`, `familiar`, `vehicle`, `loot`, `treasure`, `character` и др.);
+- финальный фолбэк — `/assets/ui/item-placeholder.svg`.
+
+### 2. Интеграция в UI
+
+`resolveIconPath(entry.img, { type, traits })` подключён во всех местах
+рендера иконок компендиума и предметов актёра:
+
+- `CompendiumBrowser.jsx` — карточки списка и модалка деталей;
+- `CharacterTabs.jsx` — портрет, черты, strikes, инвентарь, заклинания,
+  подготовленные заклинания и spellcasting entries;
+- `ItemSheetModal.jsx` — иконка в шапке листа предмета;
+- `CompendiumSelectModal.jsx` — списки выбора;
+- `SpellPreparationModal.jsx` — книга подготовки;
+- `Hotbar.jsx` — иконка макроса (тип `strike`/`spell`/`skill`/`action`);
+- `DirectoryPanel.jsx` — иконки актёров и предметов в директориях
+  (эмодзи остаются только при отсутствии `img`).
+
+Во всех компонентах сохранён `onError`-обработчик, подменяющий `src` на
+`/assets/ui/item-placeholder.svg`.
+
+### 3. Тесты и проверка
+
+Новый файл `packages/client/tests/icon-resolver.test.js`:
+
+- сохранение и нормализация `systems/pf2e/icons/...`;
+- переадресация `icons/magic/fire/...`, `icons/consumables/potions/...`,
+  `icons/weapons/...` на реальные файлы;
+- приоритет `traits` над нейтральным путём;
+- фолбэк по `type` на `default-icons/`;
+- финальный плейсхолдер для неизвестного типа;
+- автоматическая проверка `fs.existsSync` для каждого пути маппера и всех
+  значений `DEFAULT_TYPE_ICONS`.
+
+Результаты:
+
+- Client: `npm run test --workspace=@pf2e/client` — **109/109** (12 новых).
+- Build: `npm run build --workspace=@pf2e/client` — успешно, **815 модулей**.
+
+### 4. Изменённые файлы
+
+- `packages/client/src/ui/icon-resolver.js` (новый)
+- `packages/client/src/ui/icon-paths.js` (re-export)
+- `packages/client/src/ui/CompendiumBrowser.jsx`
+- `packages/client/src/ui/Hotbar.jsx`
+- `packages/client/src/ui/sidebar/DirectoryPanel.jsx`
+- `packages/client/src/ui/styles.css`
+- `packages/client/src/ui/windows/character/CharacterTabs.jsx`
+- `packages/client/src/ui/windows/character/ItemSheetModal.jsx`
+- `packages/client/src/ui/windows/character/CompendiumSelectModal.jsx`
+- `packages/client/src/ui/windows/character/SpellPreparationModal.jsx`
+- `packages/client/tests/icon-resolver.test.js` (новый)
+- `packages/client/package.json`
+- `docs/HANDOFF.md`
+
+## Step 7.1 — Таргетинг токенов по `T` и степени успеха атаки
+
+### Feature Readiness
+
+- **goal**: игрок наводит курсор на токен и нажимает `T` (или `Shift+T` для
+  нескольких целей); в `TokenLayer` появляется тактический прицел с цветными
+  пипсами профилей. Бросок атаки из вкладки «Бой» или хотбара автоматически
+  сравнивается с КБ каждой выбранной цели и показывает в чате степень успеха
+  PF2e с учётом состояний, невидимости и flat check.
+- **pf2e_remaster_rule**:
+  * эффективный КБ = базовый КБ цели + типизированные модификаторы;
+  * `off-guard` (а также `prone`, `grabbed`, `restrained`, `paralyzed`,
+    `unconscious`, `blinded`) даёт `-2 circumstance` к КБ; circumstance-штрафы
+    не стакаются между собой, но складываются со `status`-штрафами
+    (`frightened`, `sickened`, `clumsy`);
+  * скрытый/необнаруженный атакующий делает цель `off-guard` (`-2 circumstance`)
+    и не требует flat check;
+  * `concealed` у цели требует flat check DC 5, `hidden` — DC 11; КБ скрытой
+    цели не снижается;
+  * степени успеха: `total >= AC + 10` → крит. успех, `>= AC` → успех,
+    `<= AC - 10` → крит. провал, иначе провал; натуральная 20 сдвигает на +1
+    шаг, натуральная 1 — на -1 шаг (с зажимом 0..3);
+  * провал flat check означает промах независимо от итога броска;
+  * `Strike` всегда продвигает MAP, даже при промахе или провале flat check
+    (поведение ядра сохранено и покрыто существующими тестами).
+- **behavior_and_boundaries**: реализованы таргетинг по `T`/`Shift+T`,
+  `Alt+T`/`Escape` для сброса, серверная синхронизация `targetsByUser`,
+  автоочистка при удалении токена/смене сцены, отрисовка прицела, карточка
+  целей в чате и RU/EN-локализация. Не реализованы: автоматический расчёт
+  фланкинга/укрытий (Шаг 7.3), интерактивные карточки урона/спасбросков
+  (Шаг 7.2) и учёт MAP в клиентском состоянии броска (кнопки листа по-прежнему
+  показывают три шага MAP явно).
+- **data_contracts**:
+  * `Rules.AttackResolution.resolveAttackAgainstTarget({ d20, total,
+    attackerActor, targetActor, flatCheckRoll? })` →
+    `{ degree, outcomeKey, targetAc, effectiveAc, acBreakdown, flatCheck,
+    appliedConditions, degreeFromTotal, outcomeKeyFromTotal, degreeName,
+    isNatural20, isNatural1, hiddenAttacker, offGuard, visibility }`;
+    `degree` — числовая шкала `0..3`.
+  * `EncounterSession.targetsByUser: { [memberId]: tokenId[] }`,
+    `getTargetsByUser()`, `setTargets(memberId, tokenIds, sourceMemberId)`.
+  * WS: входящее `room:set-targets` (`{ targets: string[] }`), исходящее
+    `room:targets-update` (`{ sessionId, sceneId, targetsByUser,
+    sourceMemberId, reason? }`); `targetsByUser` также входит в
+    `session:snapshot`.
+  * Чат: `room:chat-message` принимает `roll`
+    (`{ kind:"attack", attacker:{id,name,ac?,conditions[]},
+    targets:[{ tokenId, actorId, name, ac, conditions[] }] }`);
+    сообщение получает `rollData: { type:"attack", d20, total, targets[] }`,
+    где каждый target содержит результат `resolveAttackAgainstTarget`.
+    `rollData` скрывается вместе с остальным содержимым в blind/self-режимах.
+  * `TokenLayer.setTargets(map)`, `TokenLayer.setTargetUsers(users)`,
+    `TokenLayer.applyTargetsForUser(memberId, ids)`,
+    `InteractionLayer.setMyTargets(ids)` / `onTargetsChange(ids)`.
+- **acceptance_tests**:
+  * обычная атака vs AC 15: `total 25/15/14/5` → `3/2/1/0`;
+  * `d20 = 20`, `total = 10` → успех; `d20 = 1`, `total = 25` → успех;
+  * скрытый атакующий: `targetAc 15 → effectiveAc 13`, `flatCheck === null`;
+  * concealed-цель: `flatCheck = { required:true, dc:5, roll, passed }`,
+    КБ остаётся 15; hidden-цель: DC 11; провал flat check даёт `degree = 1`,
+    `degreeFromTotal` сохраняет исходную степень;
+  * `off-guard` + ещё один `-1 circumstance` → итог `-2`, а с
+    `Frightened 1` (`-1 status`) → `15 - 2 - 1 = 12`;
+  * сервер: `room:set-targets` рассылает `room:targets-update`, удаление
+    токена очищает его id у всех игроков, смена сцены убирает чужие цели.
+- **delegated_assumptions**:
+  * d20 для атаки и flat check по-прежнему генерирует сервер (он владеет
+    случайностью `/r`), поэтому `resolveAttackAgainstTarget` вызывается в
+    `EncounterSession.addChatMessage` после разбора команды `/r`.
+  * `targetsByUser` — эфемерное состояние комнаты: оно входит в snapshot и
+    переживает переподключение, но не пишется в `session.json`.
+  * `sickened`/`clumsy` пока не входят в `Conditions.DEFINITIONS`; их
+    status-штраф к КБ реализован локально в `attack-resolution.js` с явной
+    пометкой (полная модель аффликций — Фаза 9).
+- **confidence**: 97%.
+
+### 1. Ядро: `Rules.AttackResolution`
+
+Новый модуль `packages/core/src/Core/Rules/attack-resolution.js`:
+
+- читает условия из `actor.conditions`, `actor.system.conditions` и
+  Foundry-формы `{ value: { value, value2 } }`;
+- базовый КБ берёт из `actor.ac`, `system.derived.armorClass.value`,
+  `derived.armorClass.value` или `system.attributes.ac.value` (fallback 10);
+- условия цели прогоняет через `Conditions.conditionModifiers(..., "ac")`,
+  добавляет `blinded` и status-штрафы `sickened`/`clumsy`;
+- учитывает явные `actor.acModifiers` (авторские `system.attributes.ac.modifiers`
+  уже входят в подготовленный `derived.armorClass.value` и повторно не
+  применяются);
+- скрытый/необнаруженный атакующий добавляет `Hidden Attacker`
+  (`-2 circumstance`, `source: "off-guard"`);
+- весь набор проходит через `Rules.Modifiers.resolveModifiers`, поэтому
+  одинаковые типы не стакаются;
+- flat check: concealed DC 5, hidden DC 11, undetected не выбирается целью;
+  результат возвращается в `flatCheck` и влияет на итоговую степень;
+- степени успеха считаются через `Checks.classifyTotal` + `Checks.shiftDegree`.
+
+Экспорт: `Rules.AttackResolution` из `@pf2e/core`.
+
+### 2. Сервер: состояние целей и карточка атаки
+
+`packages/server/src/room/encounter-session.js`:
+
+- `targetsByUser` в конструкторе, `getTargetsByUser()`, `setTargets()`;
+- `_pruneTargetsForCanvas(sceneId)` удаляет id, которых больше нет на сцене;
+  вызывается из `updateSceneCanvas` (reason `tokens-changed`) и
+  `activateScene` (reason `scene-activated`);
+- `removeMember` очищает цели вышедшего игрока;
+- `snapshot()` отдаёт `targetsByUser`;
+- `normalizeAttackRollRequest` / `normalizeCombatSnapshot` /
+  `buildAttackRollData` валидируют клиентский `roll` и после разбора `/r`
+  прикрепляют `rollData` к сообщению;
+- `cloneChatMessage` клонирует `rollData`, `maskChatMessage` вырезает его.
+
+`packages/server/src/index.js`:
+
+- `room:set-targets` → `session.setTargets(member.id, payload.targets, member.id)`;
+- `room:chat-message` передаёт `payload.roll`.
+
+### 3. Клиент: `T`, прицел и карточка чата
+
+`packages/client/src/canvas/interaction.js`:
+
+- `hoveredWorldPoint` обновляется на каждом `pointermove`;
+- `T` делает наведённый токен единственной целью, повторное нажатие снимает;
+- `Shift+T` добавляет/убирает токен, сохраняя несколько целей;
+- `Alt+T` или `Escape` (когда нет модалок и фокуса в поле ввода) сбрасывают
+  цели;
+- `onTargetsChange(ids)` — точка интеграции с сетью.
+
+`packages/client/src/canvas/token-layer.js`:
+
+- `targetsByUser`, `targetUsers`, `setTargets`, `setTargetUsers`,
+  `applyTargetsForUser`, `targetingUsersForToken`;
+- отдельный `Graphics`-слой на каждом токене рисует четыре угловых скобки
+  прицела и по одной цветной пипсе на каждого игрока, держащего цель;
+- перерисовка идёт напрямую в PixiJS, без React-рендера.
+
+`packages/client/src/main.js`:
+
+- `applyTargets(map)` синхронизирует `TokenLayer` и
+  `InteractionLayer.setMyTargets`;
+- `interactionLayer.onTargetsChange` оптимистично обновляет локальный прицел
+  и отправляет `room:set-targets`;
+- подписки `room:targets-update`, `room:users-update`, `joined`,
+  `session:snapshot`; `window.pf2e.applyTargets` / `getTargets` для отладки.
+
+`packages/client/src/ui/attack-targets.js` (новый):
+
+- `normalizeConditionRow(s)`, `actorCombatSnapshot(actor)`,
+  `tokenCombatSnapshot(token, directories)`, `collectTargetSnapshots(...)`,
+  `buildAttackRollPayload({ actor, tokenLayer?, memberId?, directories? })`;
+- AC берётся из подготовленного листа (`system.derived.armorClass.value`), при
+  необходимости актор один раз прогоняется через `prepareActorData`;
+- токены без КБ пропускаются, чтобы в чат не попадали выдуманные числа.
+
+`CharacterTabs.jsx` / `Hotbar.jsx`:
+
+- кнопки Strike передают `buildAttackRollPayload({ actor })` пятым аргументом
+  `onRoll`; хотбар при клике собирает payload по `macro.actorId` и текущим
+  целям (поддержаны и старые макросы без `meta`, если `actionId` не
+  заканчивается на `:damage`).
+
+`ChatPanel.jsx` + `styles.css`:
+
+- компактный блок `chat-attack` со списком целей, бейджем степени успеха
+  (крит. успех — золотой, успех — зелёный, провал — оранжевый, крит. провал —
+  красный), итоговым КБ и плашкой `Flat Check DC 5/11 · passed/failed`.
+
+`i18n.js` (`PLATFORM_TRANSLATIONS`, RU/EN):
+
+- `PF2E.Platform.Attack.Targets`, `UnknownTarget`,
+  `Outcome.CriticalSuccess/Success/Failure/CriticalFailure`,
+  `EffectiveAc`, `EffectiveAcTitle`, `FlatCheck`,
+  `FlatCheckPassed/Failed`, `FlatCheckPassedTitle/FailedTitle`,
+  `HintTarget`, `TargetAdded`, `TargetsCleared`, `TargetUpdateFailed`.
+
+### 4. Тесты и проверка
+
+- Core: новый `packages/core/tests/Rules/attack-resolution.test.js` (18 тестов;
+  пороги, натуральные 20/1, hidden attacker, concealed/hidden flat check,
+  не-стакание circumstance, frightened/sickened/clumsy, Foundry-снапшоты,
+  валидация входа).
+- Server: новый `packages/server/tests/targets.test.js` (7 тестов; хранение и
+  дедупликация целей, broadcast `room:targets-update`, очистка при удалении
+  токена, удалении комбатанта и смене сцены, `rollData` атаки, маскировка
+  blind-броска).
+- Client: новый `packages/client/tests/attack-targets.test.js` (6 тестов) и
+  проверки RU/EN-ключей атаки в `tests/i18n.test.js`.
+
+Результаты:
+
+- `npm run test:core` — **576/576**.
+- `npm run test --workspace=@pf2e/server` — **113/113**.
+- `npm run test --workspace=@pf2e/client` — **116/116**.
+- `npm run build --workspace=@pf2e/client` — успешно, **816 модулей**.
+
+### 5. Изменённые файлы
+
+- `packages/core/src/Core/Rules/attack-resolution.js` (новый)
+- `packages/core/src/index.js`
+- `packages/core/tests/Rules/attack-resolution.test.js` (новый)
+- `packages/core/tests/run-node.js`
+- `packages/server/src/room/encounter-session.js`
+- `packages/server/src/index.js`
+- `packages/server/tests/targets.test.js` (новый)
+- `packages/server/package.json`
+- `packages/client/src/net/network-client.js`
+- `packages/client/src/main.js`
+- `packages/client/src/canvas/interaction.js`
+- `packages/client/src/canvas/token-layer.js`
+- `packages/client/src/ui/attack-targets.js` (новый)
+- `packages/client/src/ui/ChatPanel.jsx`
+- `packages/client/src/ui/Hotbar.jsx`
+- `packages/client/src/ui/hotbar-macros.js`
+- `packages/client/src/ui/i18n.js`
+- `packages/client/src/ui/styles.css`
+- `packages/client/src/ui/windows/CharacterSheet.jsx`
+- `packages/client/src/ui/windows/character/CharacterTabs.jsx`
+- `packages/client/tests/attack-targets.test.js` (новый)
+- `packages/client/tests/i18n.test.js`
+- `packages/client/package.json`
+- `docs/HANDOFF.md`
+- `docs/ROADMAP.md`
+
+## Фаза 12.2 — Канонические исходы BAM в карточках чата
+
+### Feature Readiness
+- goal: карточки чата для всех действий BAM показывают краткое объяснение выпавшей степени успеха; броски без цели показывают все степени, а действия без броска — механическое резюме.
+- pf2e_remaster_rule: степень успеха вычисляется существующим серверным резолвером PF2e (±10 и Natural 20/1); словарь содержит исходы PF2e Remastered, включая специально оговорённые результаты Grapple, Trip, Shove, Disarm, Reposition, Escape, Feint, Create a Diversion и Treat Wounds.
+- behavior_and_boundaries: добавлен двуязычный словарь для каждого ID в `BASIC_ACTIONS`; карточки отображают результат по текущему языку, `<details>` раскрывает остальные степени, карточки действий без броска показывают `summary`. Текстовые подсказки не применяют состояния, перемещения или урон автоматически.
+- data_contracts: `Rules.BasicActions.getBasicActionOutcomes(actionId) -> { ru, en } | null`; локализованные значения включают `summary`, `critSuccess`, `success`, `failure`, `critFailure`. `rollData.actionId` и проверенный `card.actionId` связывают chat payload с этим словарём.
+- acceptance_tests: по всем `BASIC_ACTIONS` проверяются непустые RU/EN summary и четыре результата; core/server/client тесты и production build.
+- delegated_assumptions: для пропущенных в постановке действий даны краткие пояснения стандартного правила; карточки являются справочными и не заявляют об автоматическом применении результата.
+- confidence: 96%.
+
+### Реализация
+- `packages/core/src/Core/Rules/basic-action-outcomes.js` — двуязычный `BASIC_ACTION_OUTCOMES` на все 43 ID BAM и `getBasicActionOutcomes(actionId)`; экспорт подключён из `basic-actions.js` и агрегата `Rules.BasicActions`.
+- `packages/server/src/room/encounter-session.js` — для `basic-action-card` сохраняется только канонический `actionId`; результат броска содержит ID исходного действия.
+- `packages/client/src/ui/ChatPanel.jsx` — локализованный исход под каждым результатом цели, раскрывающийся список остальных степеней, все исходы при броске без КС и summary для карточек без броска.
+- `packages/client/src/ui/styles.css` — компактные подсвеченные `.chat-action-outcome` и `.chat-action-outcomes-list` в визуальном языке Фазы 12.1.
+
+### Тесты и проверка
+- `packages/core/tests/basic-actions.test.js` — полный двуязычный охват каждой записи `BASIC_ACTIONS`.
+- Проверка: `npm run test:core` — 770/770; `npm run test --workspace=@pf2e/server` — успешно; `npm run test --workspace=@pf2e/client` — 171/171; `npm run build --workspace=@pf2e/client` — успешно (3050 модулей; стандартное предупреждение Vite о чанке >500 КБ).
+
+---
+
+# Шаг 7.2 — Интерактивные карточки урона, лечения и спасбросков (Фаза 7)
+
+## 0. Feature Readiness
+
+- **goal**: нажатие кнопок в карточке чата применяет урон/лечение к выделенным
+  или таргетированным токенам с авторасчётом IWR; карточка заклинания бросает
+  Basic Save для каждой цели и применяет итоговый урон по степени успеха.
+- **pf2e_remaster_rule**: множитель (`1x` / `0.5x` / `2x` / `0`) применяется до
+  IWR; затем иммунитет (урон = 0, дальнейшие шаги не выполняются), затем
+  наибольшая применимая слабость (+value), затем наибольшее применимое
+  сопротивление (−value, пол на 0). `physical` покрывает
+  bludgeoning/piercing/slashing/bleed; `all-damage` — любой тип; `exceptions`
+  сопротивления обходятся признаком атаки. Basic Save: крит. успех 0, успех
+  1/2, провал 1x, крит. провал 2x; Nat 20 повышает степень на 1, Nat 1 понижает
+  на 1 (в пределах шкалы). Лечение ограничено максимумом HP.
+- **behavior_and_boundaries**: реализованы 4 кнопки урона/лечения, панель
+  результатов Basic Save, серверный бросок d20 и общего урона, отчёт IWR в
+  тосте, Floating Combat Text и обновление HP через `room:update-actor`.
+  Не реализованы: автоматическое наложение Dying/Wounded при 0 HP (Фаза 9),
+  шаблоны AoE (8.2), изменение HP комбатантов без привязанного актёра.
+- **data_contracts**:
+  * чат-сообщение: `damage: { total, type, traits[] }`,
+    `save: { type, basic, dc }`, расширенная `card`
+    (`basicSave`, `damageType`, `damageTraits[]`);
+  * `roll: { kind:"save", saveType, dc, basic, targets:[{ tokenId, actorId,
+    name, modifier }] }` → `rollData: { type:"save", saveType, dc, basic,
+    damage, targets:[{ tokenId, actorId, name, modifier, d20, total, degree,
+    outcomeKey, multiplier, scaledDamage }] }`;
+  * `room:update-actor` с обновлёнными `system.attributes.hp` и
+    `system.derived.hp`.
+- **acceptance_tests**: порядок множитель → иммунитет → слабость →
+  сопротивление; обход сопротивления `silver`; `physical` против slashing;
+  лечение до максимума; все 4 исхода Basic Save и Nat 20/1; выделенные токены
+  приоритетнее целей `T`; сервер маскирует урон и броски в blind-режиме.
+- **delegated_assumptions**: применение HP идёт через существующий
+  `room:update-actor`, поэтому игрок может менять только токены со своим
+  ownership (Owner), а мастер — любые; токены без привязанного актёра
+  пропускаются с информационным тостом. Бросок d20 и урона Basic Save остаётся
+  за сервером (как и `/r`), IWR считается на клиенте в момент нажатия
+  «Применить», чтобы использовать актуальные `immunities/weaknesses/resistances`
+  актёра.
+- **confidence**: 97%.
+
+## 1. Ядро: `Rules.DamageApplication`
+
+Новый модуль `packages/core/src/Core/Rules/damage-application.js`:
+
+- `calculateDamageWithIWR({ rawDamage, damageType, traits, multiplier,
+  targetActor })` — точная реализация переданных формул: `Math.floor(base *
+  multiplier)`, затем иммунитеты, наибольшая слабость, наибольшее сопротивление
+  с `exceptions`, `physical`/`all-damage`, пол `finalDamage` на 0.
+- `resolveBasicSave({ d20, total, dc, rawDamage })` — степени успеха
+  (`critFailure`/`failure`/`success`/`critSuccess`), множители
+  `[2, 1, 0.5, 0]`, `scaledDamage`, Nat 20/1 со сдвигом степени.
+- `applyHealing({ amount, currentHp, maxHp })` — лечение с потолком максимума
+  (не понижает HP при несогласованных данных).
+- `normalizeList` и `PHYSICAL_TYPES` экспортированы для повторного
+  использования.
+- Экспорт: `Rules.DamageApplication` из `@pf2e/core` (`src/index.js`).
+
+## 2. Сервер: метаданные карточек и Basic Save
+
+`packages/server/src/room/encounter-session.js`:
+
+- `normalizeChatCard` принимает старую форму (`saveType` + `dc`) и новую
+  (`save: { type, basic, dc }`), валидирует `basicSave`, `damageType` (slug) и
+  `damageTraits[]`; неизвестные поля отбрасываются.
+- `normalizeChatDamage(value, dice, card)` прикрепляет
+  `{ total, type, traits }` из явного объекта или из не-d20 броска/карточки
+  урона; одиночный `1d20` (атака/проверка) кнопок урона не получает.
+- `normalizeChatSave(value, card)` формирует `{ type, basic, dc }`.
+- `normalizeSaveRollRequest` + `buildSaveRollData`: сервер бросает d20 для
+  каждой цели, один раз бросает урон карточки (`Rules.Damage.rollDamage`) и
+  вызывает `Rules.DamageApplication.resolveBasicSave`; результат кладётся в
+  `rollData.type = "save"`.
+- `maskChatMessage` вырезает `damage`, `save` и `rollData` в blind/self;
+  `cloneChatMessage` клонирует новые поля.
+- `packages/server/src/index.js`: `room:chat-message` передаёт `damage` и
+  `save` в `addChatMessage`.
+
+## 3. Клиент: кнопки, спасброски и отчёт
+
+`packages/client/src/ui/damage-application.js` (новый):
+
+- `normalizeDamagePayload`, `damageFromMessage` (явный `damage` или не-d20
+  бросок, скрытые сообщения игнорируются);
+- `collectDamageTargets` — приоритет `selectedIds` (а также
+  `selectedTokenIds`), затем `targetsByUser[memberId]`; резолвит связанного
+  актёра из `token.actorData` или директории;
+- `computeTargetDamage` (IWR + пол HP на 0), `computeTargetHealing`,
+  `systemWithHp` (обновляет и `attributes.hp`, и `derived.hp`),
+  `targetMatchesResult`.
+
+`ChatPanel.jsx`:
+
+- под броском урона отрисовывается `DamageActions`: **Полный (1x)**,
+  **Половина (0.5x)**, **Двойной (2x)**, **Лечение (+ХП)**;
+- `applyDamageRoll` применяет итог к каждому токену, пишет HP через
+  `room:update-actor`, вызывает `showFloatingText` и собирает тост-отчёт
+  (`Гоблин: -12 ХП (слабость +5, сопротивление -3)`);
+- `SaveResultCard` показывает d20, модификатор, итог, степень успеха и
+  `scaledDamage` каждой цели, кнопки **Применить** и
+  **Применить ко всем целям**;
+- `rollCardSave` собирает модификаторы спасбросков из подготовленного листа
+  (или сериализованного комбатанта) и отправляет `roll.kind = "save"`;
+- `rollCardDamage` передаёт типизированную карточку (`damageType`,
+  `damageTraits`) без повторной кнопки урона.
+
+`CharacterTabs.jsx` / `hotbar-macros.js` / `Hotbar.jsx`:
+
+- карточка урона Strike получает `damageType`, `damageTraits`, `basicSave:
+  false`;
+- `spellCardPayload` добавляет `basicSave` из `system.defense.save.basic`,
+  `damageType` первого типизированного узла и `damageTraits` из признаков
+  заклинания;
+- `damageMacro` хранит `meta.damageType` / `meta.damageTraits`, а
+  `executeMacro` отправляет `damage-card`, чтобы сервер прикрепил IWR-метаданные.
+
+`network-client.js`:
+
+- `sendChatMessage` пробрасывает `damage` и `save` вместе с `card` и `roll`.
+
+`i18n.js` + `styles.css`:
+
+- RU/EN ключи для всех новых подписей (кнопки, отчёт IWR, спасброски,
+  «Базовый спасбросок», «Применить ко всем целям»);
+- компактные стили `.chat-damage-actions` и `.chat-save-result`.
+
+## 4. Тесты и проверка
+
+- Core: новый `packages/core/tests/damage-application.test.js` (19 тестов;
+  порядок IWR, immunity, highest weakness, physical, resistance floors,
+  exceptions, traits, лечение до maxHp, 4 исхода Basic Save, Nat 20/1).
+- Server: `packages/server/tests/chat.test.js` (+3 теста; метаданные урона и
+  `basicSave`, серверный Basic Save с проверкой каждой степени, маскировка
+  blind-сообщения).
+- Client: новый `packages/client/tests/damage-application.test.js` (9 тестов;
+  нормализация, приоритет выделения/целей, IWR, пол HP, лечение, `systemWithHp`,
+  сопоставление результатов) и RU/EN-проверки в `tests/i18n.test.js`.
+
+Результаты:
+
+- `npm run test:core` — **595/595**.
+- `npm run test --workspace=@pf2e/server` — **116/116**.
+- `npm run test --workspace=@pf2e/client` — **126/126**.
+- `npm run build --workspace=@pf2e/client` — успешно, **820 модулей**.
+
+## 5. Изменённые файлы
+
+- `packages/core/src/Core/Rules/damage-application.js` (новый)
+- `packages/core/src/index.js`
+- `packages/core/tests/damage-application.test.js` (новый)
+- `packages/core/tests/run-node.js`
+- `packages/server/src/room/encounter-session.js`
+- `packages/server/src/index.js`
+- `packages/server/tests/chat.test.js`
+- `packages/client/src/net/network-client.js`
+- `packages/client/src/ui/damage-application.js` (новый)
+- `packages/client/src/ui/ChatPanel.jsx`
+- `packages/client/src/ui/hotbar-macros.js`
+- `packages/client/src/ui/i18n.js`
+- `packages/client/src/ui/styles.css`
+- `packages/client/src/ui/windows/character/CharacterTabs.jsx`
+- `packages/client/tests/damage-application.test.js` (новый)
+- `packages/client/tests/i18n.test.js`
+- `packages/client/package.json`
+- `docs/HANDOFF.md`
+- `docs/ROADMAP.md`
+
+---
+
+# Шаг 7.3 — Позиционная тактика: Фланкирование и Укрытия (Фаза 7)
+
+## 0. Feature Readiness
+
+- **goal**: при атаке по сетке автоматически определить, фланкирует ли цель
+  кто-то из союзников атакующего, и какое укрытие дают стены/двери/другие
+  существа; передать `-2` Off-Guard и `+1/+2/+4` cover в расчёт КБ цели и
+  показать компактные бейджи в карточке атаки.
+- **pf2e_remaster_rule**: два бойца фланкируют цель, если оба могут атаковать
+  её в ближнем бою и находятся на противоположных сторонах или противоположных
+  углах её footprint. Фланкирование накладывает Off-Guard: `-2` обстоятельственный
+  штраф к КБ; одинаковые типы не стакаются, поэтому второй Off-Guard-источник
+  ничего не добавляет. Укрытие: Малое `+1`, Стандартное `+2`, Большое `+4`
+  обстоятельственный бонус к КБ; одинаковые бонусы не стакаются (щит `+2` и
+  cover `+2` дают только `+2`), но бонус и штраф складываются независимо.
+  Открытая дверь луч пропускает, закрытая считается стеной.
+- **behavior_and_boundaries**: реализованы чистая геометрия фланга/укрытия,
+  клиентский сбор тактического контекста из токенов и стен активной либо
+  просматриваемой сцены, серверная нормализация и расчёт КБ, бейджи чата и
+  RU/EN-локализация. Не реализованы: автоматическое движение/позиционирование
+  для получения фланга, кастомные `RuleElement`-источники укрытия, проверка
+  линии обзора для дальней атаки за пределами cover-луча (Фаза 8), наложение
+  состояния `off-guard` на актёра в состоянии мира (это по-прежнему разовый
+  расчёт атаки).
+- **data_contracts**:
+  * `Rules.TacticalPosition` (`getTokenGridBox`, `getBoxCenter`,
+    `measureGridDistanceFeet`, `evaluateFlanking`, `calculateCover`);
+  * target snapshot клиента: `{ tokenId, actorId, name, ac, conditions,
+    tactical: { isFlanked, coverLevel, coverBonus, flankingAllyIds?, coverSource? } }`;
+  * серверный `normalizeAttackRollRequest` сохраняет только
+    `{ isFlanked, coverLevel, coverBonus }` и приводит cover к таблице `0/1/2/4`;
+  * `Rules.AttackResolution.resolveAttackAgainstTarget({ ..., tactical })`
+    возвращает `flanking: boolean` и `cover: { level, bonus }`; Off-Guard
+    добавляется с `source: "off-guard"`, cover — с `source: "cover"`.
+- **acceptance_tests**: фланг 1x1 и Large 2x2 по сторонам и углам; отсутствие
+  фланга вне reach, без сознания (HP 0 / `unconscious`) и не на противоположной
+  стороне; Lesser Cover `+1` через существо и отсутствие укрытия через Prone;
+  Standard Cover `+2` через стену/закрытую дверь и отсутствие через открытую;
+  corner-touch стены считается блокировкой; cover `+2` не стакается с
+  `shield-raised`, но складывается с фланговым `-2`; сервер отбрасывает
+  произвольный `coverBonus` и приводит его к канонической таблице.
+- **delegated_assumptions**: действие и MAP тратит существующий pipeline
+  `Strike`; тактический контекст только меняет КБ и не отменяет стоимость
+  действия. Если у атакующего нет токена на сцене, геометрия не вычисляется
+  (нет честной точки отсчёта). Для дальней атаки фланг не считается
+  (`melee: false`), укрытие считается всегда.
+- **confidence**: 97%.
+
+## 1. Ядро: `Rules.TacticalPosition`
+
+Новый модуль `packages/core/src/Core/Rules/tactical-position.js` (UMD/CommonJS
+по конвенции пакета; геометрические формулы перенесены без изменений):
+
+- `getTokenGridBox(token, gridSize)` — footprint токена в клетках. Поддержаны
+  короткие (`med`, `lg`, `grg`) и полные (`medium`, `large`, `gargantuan`)
+  имена размеров, а также явный `widthSquares`.
+- `measureGridDistanceFeet(boxA, boxB)` — дистанция PF2e `5-10-5` между
+  footprint'ами.
+- `evaluateFlanking({ attackerToken, targetToken, allTokens, gridSize,
+  attackerReachFeet })` — проверяет reach обоих бойцов, incapacitated-состояния
+  (`unconscious`, `paralyzed`, `petrified`, `stunned`, `dead`, HP 0), совпадение
+  disposition и пересечение линии центров с противоположными сторонами цели.
+- `calculateCover({ attackerToken, targetToken, allTokens, walls, gridSize })` —
+  strict block-any луч между центрами: стена/закрытая дверь даёт `+2`
+  (или `wall.cover`), открытая дверь пропускает; первое непростое существо на
+  линии даёт Lesser `+1`; Prone и incapacitated существа cover не дают.
+- Двери понимаются в обоих контрактах: Foundry (`door`, `ds`) и клиентский
+  `WallLayer` (`type: "door" | "secret"`, `open` / `isOpen`).
+- Экспорт: `Rules.TacticalPosition` из `packages/core/src/index.js`.
+
+`Rules.AttackResolution.resolveAttackAgainstTarget`:
+
+- необязательный `tactical: { isFlanked, coverBonus, coverLevel }`;
+- `isFlanked === true` добавляет `Off-Guard (Flanking)`, `-2 circumstance`,
+  `source: "off-guard"` — не стакается с `prone`/`grabbed`/`hidden attacker`;
+- `coverBonus > 0` добавляет `Cover (+N AC)`, `N circumstance`,
+  `source: "cover"` — не стакается с `shield-raised`, но идёт отдельно от
+  штрафа фланга;
+- audit-поля результата: `flanking`, `cover: { level, bonus }`.
+
+## 2. Сервер и клиент
+
+`packages/server/src/room/encounter-session.js`:
+
+- `normalizeTacticalContext` принимает только `isFlanked`, `coverLevel` и
+  `coverBonus`; уровень нормализуется к `none/lesser/standard/greater`, бонус —
+  к каноническим `0/1/2/4`;
+- `buildAttackRollData` передаёт `tactical` в `resolveAttackAgainstTarget`, а
+  `rollData.targets[]` получает `flanking` и `cover`.
+
+`packages/client/src/ui/attack-targets.js`:
+
+- `tacticalTokenView` / `buildTacticalContext` — адаптер Pixi-токенов к
+  `Rules.TacticalPosition`: `gridX/gridY`, размер, reach, HP/conditions,
+  `alliance` → `disposition`;
+- `buildAttackRollPayload` берёт токены и стены активной/просматриваемой сцены
+  (`window.pf2e.wallLayer.walls`, `window.pf2e.grid.gridSize`), находит токен
+  атакующего и добавляет `tactical` каждому target-снапшоту; явные `tokens`,
+  `walls`, `gridSize`, `scene`, `melee` используются в тестах;
+- `collectTargetSnapshots(..., tacticalContext)` сохраняет обратную
+  совместимость при вызове без контекста.
+
+`packages/client/src/ui/ChatPanel.jsx` + `styles.css`:
+
+- рядом с бейджем степени успеха выводятся **«Фланг (-2 КБ)»** и
+  **«Укрытие (+N КБ)»**; tooltip укрытия показывает степень
+  («Малое/Стандартное/Большое укрытие»);
+- стили `.chat-attack__tactical--flank` и `--cover`.
+
+`packages/client/src/ui/i18n.js`:
+
+- RU/EN ключи `PF2E.Platform.Attack.Flanking`, `FlankingTitle`, `Cover`,
+  `PF2E.Platform.Cover.None/Lesser/Standard/Greater`.
+
+## 3. Тесты и проверка
+
+- Core: новый `packages/core/tests/tactical-position.test.js` (17 тестов;
+  фланг 1x1/Large по сторонам и углам, reach/incapacitated/не та сторона,
+  Lesser Cover через существо и Prone, Standard Cover через стену/закрытую
+  дверь и открытую, corner-touch, не-стакание cover со щитом, независимое
+  сложение с флангом).
+- Server: `packages/server/tests/targets.test.js` (+2 теста; тактический
+  контекст в `rollData` и нормализация вредоносного `coverBonus`).
+- Client: `packages/client/tests/attack-targets.test.js` (+5 тестов;
+  `buildTacticalContext` для фланга/Lesser/Standard, прикрепление tactical к
+  payload, melee-only фланг) и RU/EN-проверки в `tests/i18n.test.js`.
+
+Результаты:
+
+- `npm run test:core` — **612/612**.
+- `npm run test --workspace=@pf2e/server` — **118/118**.
+- `npm run test --workspace=@pf2e/client` — **131/131**.
+- `npm run build --workspace=@pf2e/client` — успешно, **823 модуля**.
+
+## 4. Изменённые файлы
+
+- `packages/core/src/Core/Rules/tactical-position.js` (новый)
+- `packages/core/src/Core/Rules/attack-resolution.js`
+- `packages/core/src/index.js`
+- `packages/core/tests/tactical-position.test.js` (новый)
+- `packages/core/tests/run-node.js`
+- `packages/server/src/room/encounter-session.js`
+- `packages/server/tests/targets.test.js`
+- `packages/client/src/ui/attack-targets.js`
+- `packages/client/src/ui/ChatPanel.jsx`
+- `packages/client/src/ui/i18n.js`
+- `packages/client/src/ui/styles.css`
+- `packages/client/tests/attack-targets.test.js`
+- `packages/client/tests/i18n.test.js`
+- `docs/HANDOFF.md`
+- `docs/ROADMAP.md`
+
+# Шаг 7.4 — Живая логика Поверхностей и Ауры (Фаза 7)
+
+## 0. Feature Readiness
+
+- **goal**: оживить уже нарисованные поверхности и `RuleElement: Aura`:
+  стоимость пути по `difficult`/`greater` показывается в линейке, `hazardous`
+  наносит урон при входе в клетку и в начале хода, а ауры дискретно
+  пересчитываются и передают свои `FlatModifier`-правила в подготовку актёра.
+- **pf2e_remaster_rule**: диагональ стоит `5 → 10 → 5` (правило 5-10-5);
+  `difficult terrain` удваивает стоимость клетки (+5 фт. к базовым 5),
+  `greater difficult terrain` — утраивает (+10 фт.); эти надбавки не стакаются
+  между собой (берётся сильнейшая). Наземные поверхности действуют только на
+  токены с `elevation <= 0`. Аура измеряет радиус в футах от **края**
+  footprint'а источника, выбирает `allies` / `enemies` по disposition и
+  учитывает `includesSelf`; бонусы ауры проходят через общий typed-stacking
+  (status/circumstance/item/untyped).
+- **behavior_and_boundaries**: реализованы чистый core-модуль, интеграция
+  линейки, движение токена, начало/откат хода, отрисовка кругов аур,
+  реестр аур для листа и чата, RU/EN-локализация, core/server/client-тесты.
+  Не реализованы: отдельный бюджет движения в клиенте (Speed по-прежнему
+  расходуется через `Stride` в ядре), визуальные анимации ауры, ауры с
+  predicate-контекстом, который локальный evaluator не умеет разрешать
+  (такое правило пропускается, а не применяется вслепую).
+- **data_contracts**:
+  * `Rules.SurfacesAndAuras` (`getBox`, `measureEdgeDistanceFeet`,
+    `boxOverlapsSurface`, `getSurfacesUnderToken`, `evaluateMovementPath`,
+    `extractActorAuras`, `evaluateSceneAuras`);
+  * `evaluateMovementPath` → `{ totalCostFeet, baseCostFeet, terrainExtraFeet,
+    diagonalCount, hazardTriggers[] }`, где trigger =
+    `{ stepIndex, gridX, gridY, surfaceId, damageFormula, damageType }`;
+  * `evaluateSceneAuras` → `{ activeAuras[], membershipsByTokenId }`, membership =
+    `{ sourceTokenId, sourceName, auraSlug, label, affects, traits, rules }`;
+  * клиентский реестр `ui/aura-state.js` хранит memberships по токену и актёру
+    и публикует `pf2e:auras-updated`;
+  * `prepareActorData(actor, { activeAuras })` превращает rules в синтетические
+    effect-документы и применяет их до расчёта AC/спасбросков;
+  * серверная карточка поверхности: `card.type = "surface-hazard"` +
+    `damage: { total, type, traits }`; `surfaceIds` сохраняются в карточке.
+- **acceptance_tests**: прямые/диагональные 5-10-5, `initialDiagonalCount`,
+  difficult `+5`, greater `+10`, отсутствие стакания, полёт `elevation > 0`,
+  2x2 footprint, hazard по каждому шагу, aura allies/enemies/includesSelf,
+  дистанция от края, мёртвый источник, не-стакание двух status-бонусов в
+  `prepareActorData`, серверный hazard в начале хода и его отсутствие у
+  летящего бойца.
+- **delegated_assumptions**: elevation читается из `token.elevation` либо
+  `actor.system.attributes.elevation`; если токен не связан с актёром,
+  аура/HP-эффекты не применяются (нет честного источника правил). Урон
+  hazardous-зоны при движении автоматически пишется в HP владельцем/GM через
+  `room:update-actor`, а при недоступности прав остаётся карточка с кнопками
+  из Шага 7.2. Старт хода в hazardous-зоне формирует серверную карточку с
+  броском урона (применение — существующими кнопками 7.2).
+- **confidence**: 96%.
+
+## 1. Ядро
+
+Новый модуль `packages/core/src/Core/Rules/surfaces-and-auras.js`
+(UMD/CommonJS, экспорт `Rules.SurfacesAndAuras`):
+
+- `getSurfacesUnderToken({ token, surfaces, gridSize })` — учитывает весь
+  footprint токена (`widthSquares` / размер) и игнорирует все наземные зоны
+  при `elevation > 0`; возвращает `{ extraMoveCost, terrainType,
+  hazardousSurfaces }`, где `greater` (10) всегда побеждает `difficult` (5).
+- `evaluateMovementPath({ steps, surfaces, widthSquares, elevation,
+  initialDiagonalCount })` — 5-10-5 с переносом чётности диагоналей между
+  сегментами, надбавка рельефа на каждую входящую клетку и список hazardous-
+  срабатываний с формулой/типом урона.
+- `extractActorAuras(actor)` — вытаскивает `{ key: "Aura", radius, traits,
+  effects, appearance }` из `actor.items[].system.rules`.
+- `evaluateSceneAuras({ tokens, gridSize })` — радиус от края footprint'а,
+  фильтрация `allies` / `enemies` по disposition, `includesSelf`, пропуск
+  источников с HP <= 0.
+- `packages/core/src/actor/prepare-data.js`: `prepareActorData(actor, options)`
+  принимает `options.activeAuras`; `prepareActorSystem` добавляет синтетические
+  effect-документы к `collectRuleModifiers`, поэтому работают общие правила
+  не-стакания. `system.auras` не пишется — реестр остаётся клиентским.
+- Экспорт `Rules.SurfacesAndAuras` из `packages/core/src/index.js`.
+
+## 2. Клиент
+
+`packages/client/src/canvas/ruler-layer.js`:
+
+- `getSurfaces` / `getTokenInfo` — провайдеры живой сцены; `_buildPath`
+  собирает пройденные клетки и вызывает `evaluateMovementPath`;
+- подпись показывает `25 фт. (+10 фт. рельеф)` (RU) / `25 ft (+10 ft terrain)`
+  (EN) и количество клеток.
+
+`packages/client/src/canvas/token-layer.js`:
+
+- `auraLayer` под телами токенов; полупрозрачный круг радиуса ауры (цвет из
+  `appearance` или по disposition);
+- `refreshAuras()` вызывается только дискретно: завершение drag, scene/roster
+  sync, добавление/удаление токена, смена актёра/эффектов, смена размера сетки;
+- `movementInfoFor` / `getSelectedTokenInfo` отдают размер, elevation, actorId
+  для линейки и hazard-движка; `onAurasChange` публикует memberships.
+
+`packages/client/src/canvas/interaction.js`:
+
+- на успешном drop токена строит `cellsBetween(start, end)` и рассылает
+  `pf2e:surface-movement` с `hazardTriggers` и `terrainExtraFeet`; React-корень
+  и ticker не участвуют.
+
+`packages/client/src/main.js`:
+
+- связывает линейку с `SurfaceLayer` и выбранным токеном;
+- слушает `pf2e:surface-movement`: роллит hazardous-урон, применяет IWR через
+  `calculateDamageWithIWR`, оптимистично пишет HP через `room:update-actor`,
+  публикует карточку `surface-hazard` в чат (кнопки урона/лечения 7.2) и тост
+  о надбавке рельефа;
+- `tokenLayer.onAurasChange` → `setAuraState` (`ui/aura-state.js`).
+
+`packages/client/src/ui/ChatPanel.jsx` / `CharacterSheet.jsx` /
+`character/CharacterTabs.jsx`:
+
+- карточка hazardous-местности с типом урона и общими кнопками 7.2;
+- `prepareActorData(actor, { activeAuras })` при подготовке спасбросков и
+  листа; вкладка «Эффекты» показывает блок **«Активные ауры»** (источник,
+  allies/enemies, радиус-контекст).
+
+`packages/client/src/ui/i18n.js`: RU/EN ключи для hazardous-карточки,
+надбавки рельефа, дистанции линейки и блока активных аур.
+
+## 3. Сервер
+
+`packages/server/src/room/encounter-session.js`:
+
+- `_triggerStartOfTurnSurfaceHazard(combatant)` вызывает
+  `SurfacesAndAuras.getSurfacesUnderToken` по canvas активной сцены;
+- `nextTurn` / `previousTurn` добавляют `surfaceHazard` в результат; карточка
+  создаётся системным сообщением `_appendSystemChat` с `damage: { total, type }`;
+- `normalizeChatCard` разрешает тип `surface-hazard` и сохраняет `surfaceIds`.
+
+`packages/server/src/index.js`: после `room:next-turn` / `room:previous-turn`
+с `surfaceHazard` рассылается персональный `room:chat-update`.
+
+## 4. Тесты и проверка
+
+- Core: `packages/core/tests/surfaces-and-auras.test.js` (17 тестов) —
+  5-10-5 + difficult/greater, полёт, 2x2, hazard по шагам, aura
+  allies/enemies/includesSelf, дистанция от края, мёртвый источник,
+  не-стакание aura-модификаторов в `prepareActorData`.
+- Server: `packages/server/tests/surfaces.test.js` (+2 теста) — hazard в начале
+  хода и игнорирование летящим бойцом.
+- Client: `packages/client/tests/surfaces-auras.test.js` (+5 тестов) — группировка
+  hazard-бросков по типу, IWR/иммунитет/пол HP, форма карточки, реестр аур.
+
+Результаты:
+
+- `npm run test:core` — **629/629**.
+- `npm run test --workspace=@pf2e/server` — **120/120**.
+- `npm run test --workspace=@pf2e/client` — **136/136**.
+- `npm run build --workspace=@pf2e/client` — успешно, **831 модуль**.
+
+## 5. Изменённые файлы
+
+- `packages/core/src/Core/Rules/surfaces-and-auras.js` (новый)
+- `packages/core/src/actor/prepare-data.js`
+- `packages/core/src/index.js`
+- `packages/core/tests/surfaces-and-auras.test.js` (новый)
+- `packages/core/tests/run-node.js`
+- `packages/server/src/room/encounter-session.js`
+- `packages/server/src/index.js`
+- `packages/server/tests/surfaces.test.js`
+- `packages/client/src/canvas/ruler-layer.js`
+- `packages/client/src/canvas/token-layer.js`
+- `packages/client/src/canvas/interaction.js`
+- `packages/client/src/main.js`
+- `packages/client/src/ui/aura-state.js` (новый)
+- `packages/client/src/ui/surface-hazards.js` (новый)
+- `packages/client/src/ui/attack-targets.js`
+- `packages/client/src/ui/ChatPanel.jsx`
+- `packages/client/src/ui/windows/CharacterSheet.jsx`
+- `packages/client/src/ui/windows/character/CharacterTabs.jsx`
+- `packages/client/src/ui/i18n.js`
+- `packages/client/package.json`
+- `packages/client/tests/surfaces-auras.test.js` (новый)
+- `docs/HANDOFF.md`
+- `docs/ROADMAP.md`
+
+---
+
+## Шаг 8.1 — Индивидуальная линия обзора и динамический туман войны (Фаза 8)
+
+### Feature Readiness
+
+- **goal**: игрок видит сцену только из токенов, которыми владеет (Observer/Owner),
+  туман войны прорезается объединением их полигонов и сохраняет исследованный
+  прогресс; GM без выделения видит всю сцену, с выделением — предпросмотр обзора
+  конкретного токена.
+- **pf2e_remaster_rule**: PF2e Remastered senses — `darkvision`, `low-light-vision`,
+  `blinded`; dim light даёт Concealed обычному зрению (Low-Light Vision его
+  снимает), в полной темноте без darkvision цель не видна; terrain-стена
+  пропускает первое пересечение луча и блокирует второе; открытая дверь не
+  блокирует зрение.
+- **behavior_and_boundaries**: реализованы raycast-полигоны, объединение обзора,
+  текущий/исследованный туман, карта видимости токенов, ownership-скоуп и
+  GM-предпросмотр. Не реализованы шаблоны 8.2 и расширенный Token HUD 8.3;
+  акустические чувства (tremorsense, hearing) в этом срезе не используются.
+- **data_contracts**: `Rules.TokenVision` (`extractActorSenses`,
+  `computeVisibilityPolygon`, `evaluatePointIllumination`,
+  `checkTokenVisibility`); клиентские `selectObserverTokens`,
+  `resolveSightRadius`, `evaluateTokenVisibility`,
+  `TokenLayer.applyVisionState({ polygon, polygons, visibilityByTokenId,
+  revealAll, dimHidden })`; fog-ключи `viewer:<profileId>` для игрока и actor id
+  для GM-предпросмотра.
+- **acceptance_tests**: стена и закрытая дверь блокируют луч; открытая дверь
+  пропускает; одна terrain-стена прозрачна, две блокируют; bright/dim/darkness
+  с/без факела; Low-Light Vision снимает Concealed; Darkvision видит в темноте;
+  `blinded` гасит зрение даже на свету; ownership >= 2 формирует список
+  наблюдателей; чужой токен вне LOS скрыт.
+- **delegated_assumptions**: GM-предпросмотр влияет на туман/темноту, но не
+  скрывает токены от мастера; GM-hidden токены показываются мастеру с alpha 0.5.
+- **confidence**: 98%.
+
+### Ядро
+
+- `packages/core/src/Core/Rules/token-vision.js` (новый, UMD/CommonJS):
+  * `extractActorSenses` нормализует массивы/объекты чувств, наследует
+    Low-Light Vision от Darkvision и уважает `blinded` (состояние, предмет или
+    объект условий);
+  * `computeVisibilityPolygon` сохраняет предоставленную геометрию пересечений и
+    правило terrain-стен. Добавлен равномерный веер из 180 лучей и запасная точка
+    на радиусе: без него открытое поле возвращало пустой полигон, потому что
+    углы ограничивающего квадрата лежат дальше радиуса;
+  * `isWallOpaque` игнорирует `type: "invisible"` и `sight/sense: "none"`,
+    закрытые двери блокируют, открытые (`open: true` или `ds: 1`) — нет;
+  * `evaluatePointIllumination` учитывает глобальную шкалу `darknessLevel`
+    (0..1) и источники света с проверкой LOS до источника;
+  * `checkTokenVisibility` возвращает `visible`, `concealedByDimLight` и
+    `illumination` (`bright` / `dim` / `darkness` / `blocked` / `blinded`).
+- `packages/core/src/index.js`: экспорт `Rules.TokenVision`.
+- `packages/core/tests/token-vision.test.js` (новый, 15 тестов) и регистрация в
+  `packages/core/tests/run-node.js`.
+
+### Клиент
+
+- `packages/client/src/canvas/token-visibility.js` (новый):
+  * `normalizeDarknessLevel` переводит toolbar `light/dim/dark` в 0/0.5/1;
+  * `getTokenActor` / `isTokenHiddenFromPlayers` / `selectObserverTokens` —
+    ownership-скоуп: Observer (2) и Owner (3), GM-выделение как единственный
+    наблюдатель;
+  * `resolveSightRadius`: bright/dim — полный радиус, darkness без Darkvision —
+    5 фт. (одна клетка), с Darkvision — полный; факел в точке токена возвращает
+    обычное зрение; `blinded` — радиус 0;
+  * `evaluateTokenVisibility`: цель видна, если её видит хотя бы один
+    наблюдатель; наблюдатель всегда видит себя; GM-hidden токены скрыты от
+    игроков.
+- `packages/client/src/canvas/vision-layer.js`: строит полигоны для всех
+  наблюдателей, объединяет их для тумана, передаёт `visibilityByTokenId` в
+  `TokenLayer`; хранит `polygons`, `observerEntries`, `viewerUserId`.
+  `setViewerIdentity({ userId, role })` синхронизирует роль и профиль.
+- `packages/client/src/canvas/fog-layer.js`: принимает одиночный полигон или
+  массив полигонов в `setCurrentVision`/`revealPolygon`/`updateVision`;
+  `isValidPolygon` проверяет точки, поэтому список из 3+ полигонов не
+  воспринимается как один полигон.
+- `packages/client/src/canvas/token-layer.js`: `applyVisionState` принимает
+  `visibilityByTokenId`; чужие токены вне LOS скрываются, GM-hidden токены у
+  мастера получают `visionAlpha = 0.5`.
+- `packages/client/src/canvas/interaction.js`: открытие/закрытие двери сразу
+  публикует `pf2e:scene-canvas-changed` (пересчёт и сохранение), смена темноты
+  немедленно вызывает `VisionLayer.refresh()`.
+- `packages/client/src/main.js`: `VisionLayer` получает `userId`; `joined`
+  вызывает `setViewerIdentity`; обновление директории/актёра пересчитывает LOS
+  (ownership и senses живут на актёре).
+- `packages/client/src/ui/i18n.js`: ключи `PF2E.Platform.Vision.*` (RU/EN).
+- `packages/client/tests/token-visibility.test.js` (новый, 4 теста),
+  регистрация в `packages/client/package.json`.
+
+### Тесты и проверка
+
+- `npm run test:core` — **644/644**.
+- `npm run test --workspace=@pf2e/server` — **120/120**.
+- `npm run test --workspace=@pf2e/client` — **140/140**.
+- `npm run build --workspace=@pf2e/client` — успешно, **835 модулей**.
+
+### Изменённые файлы
+
+- `packages/core/src/Core/Rules/token-vision.js` (новый)
+- `packages/core/src/index.js`
+- `packages/core/tests/token-vision.test.js` (новый)
+- `packages/core/tests/run-node.js`
+- `packages/client/src/canvas/token-visibility.js` (новый)
+- `packages/client/src/canvas/vision-layer.js`
+- `packages/client/src/canvas/fog-layer.js`
+- `packages/client/src/canvas/token-layer.js`
+- `packages/client/src/canvas/interaction.js`
+- `packages/client/src/main.js`
+- `packages/client/src/ui/i18n.js`
+- `packages/client/tests/token-visibility.test.js` (новый)
+- `packages/client/tests/i18n.test.js`
+- `packages/client/package.json`
+- `docs/HANDOFF.md`
+- `docs/ROADMAP.md`
+
+---
+
+## Шаг 8.2 — Шаблоны областей: Burst, Emanation, Cone, Line (Фаза 8)
+
+### Feature Readiness
+
+- **goal**: игрок ставит на сцену шаблон области (взрыв, эманация, конус или
+  линия), видит подсвеченные клетки и контур в PixiJS, а все накрытые токены
+  автоматически становятся его целями для атаки/спасброска заклинания.
+- **pf2e_remaster_rule**: дистанции клеток строго по PF2e 5-10-5; burst и cone
+  привязаны к пересечению сетки, emanation измеряется от границ footprint'а
+  источника, line имеет ширину 5 фт. (1 клетка). Line of Effect блокируется
+  сплошными стенами и закрытыми дверями (block-any), открытые двери пропускают
+  эффект.
+- **behavior_and_boundaries**: реализованы четыре формы, preview при
+  протяжке/повороте, подсветка клеток, контур, подпись, select/move/Delete,
+  очистка через ConfirmModal, авто-таргетинг и WS-синхронизация. Не реализованы
+  произвольные углы кроме шага 15°, анимация и «прилипание» шаблона к токену
+  при его перемещении. Шаблоны не наносят урон сами — они только заполняют
+  систему целей.
+- **data_contracts**: `Rules.MeasuredTemplates` (`getTokenFootprint`,
+  `measureCornerToCellSquares`, `measureBoxToCellSquares`,
+  `computeTemplateCells`, `findTokensInTemplate`); canvas contract
+  `templates: [{ id, shape, originX, originY, distanceFeet, directionDeg,
+  widthFeet, sourceBox, includesSelf, ownerId, color }]`; WS
+  `room:create-template`, `room:update-template`, `room:delete-template`
+  (`templateId: null` очищает все) → `room:scene-canvas-update`.
+- **acceptance_tests**: burst 5/10/20 фт. = 4/12/44 клетки; cone 15 фт.
+  ортогонально/диагонально = 8/6 клеток (фактическая дискретизация
+  поставленного модуля); emanation 1x1 = 36/37 и Large 2x2 = 48/52 клетки
+  (`includesSelf` false/true); line 30 фт. из центра = 7 клеток по прямой и 13
+  по диагонали; стена/закрытая дверь обрезают Line of Effect, открытая дверь и
+  ethereal — нет; `findTokensInTemplate` находит полное и частичное накрытие
+  Large 2x2.
+- **delegated_assumptions**: геометрические формулы взяты из предоставленного
+  модуля без переписывания. Его дискретизация 90° конуса даёт 8 ортогональных
+  и 6 диагональных клеток для 15 фт., поэтому тесты фиксируют фактическое
+  поведение модуля, а не номинальные 10/8 из постановки. Шаблон отрисовывается
+  поверх стен, но под токенами.
+- **confidence**: 97%.
+
+### Ядро
+
+- `packages/core/src/Core/Rules/measured-templates.js` (новый UMD/CommonJS):
+  * `getTokenFootprint` читает `gridX/gridY`, `widthSquares` или размер
+    существа (`tiny`…`gargantuan`);
+  * `measureCornerToCellSquares` и `measureBoxToCellSquares` реализуют 5-10-5
+    от пересечения сетки и от границ footprint'а;
+  * `computeTemplateCells` строит burst/emanation/cone/line, применяет
+    Line of Effect к каждой клетке отдельно;
+  * `wallBlocksEffect` пропускает `ethereal`/`invisible`, блокирует обычные и
+    terrain-стены, закрытые двери/секретные двери; открытая дверь (`open`/`ds`)
+    пропускает эффект;
+  * `findTokensInTemplate` возвращает токены при любом пересечении клетки
+    шаблона с их footprint'ом.
+- `packages/core/src/index.js`: экспорт `Rules.MeasuredTemplates`.
+- `packages/core/tests/measured-templates.test.js` (новый, 15 тестов) и
+  регистрация в `packages/core/tests/run-node.js`.
+
+### Клиент
+
+- `packages/client/src/canvas/template-layer.js` (новый):
+  * PixiJS-контейнер `templates` между `SurfaceLayer` и `TokenLayer`;
+  * `loadState/serialize/clear` для scene-canvas контракта;
+  * `begin/update/end` — burst и cone привязаны к пересечению сетки, line
+    стартует из центра клетки, emanation — от footprint'а токена под курсором
+    или выбранного токена, иначе от клетки клика;
+  * cone/line поворачиваются шагом 15°; burst/line/cone коммитятся на
+    pointerup, emanation — по клику;
+  * `templateAt/beginMove/updateMove/endMove/deleteSelected` — select,
+    перетаскивание со снапом и Delete;
+  * отрисовка заливки клеток цветом профиля, точного контура силуэта,
+    белого контура выделения и подписи формы/дистанции;
+  * `_autoTarget` вызывает `findTokensInTemplate` и передаёт id через
+    `onTargetsChange` после каждого создания/перемещения.
+- `packages/client/src/main.js`: инстанцирует `TemplateLayer`, включает его в
+  стек и в пересчёт при смене размера сетки, передаёт в `InteractionLayer`,
+  кладёт `templates` в `sceneCanvasPayload`, загружает их в
+  `applySceneCanvas`, связывает `onTargetsChange` с существующим
+  `room:set-targets` и цвет профиля из roster.
+- `packages/client/src/canvas/interaction.js`: новая категория `template`;
+  gestures `template` / `template-move`; удаление по Delete; distance/clear
+  через toolbar-action; granular `createTemplate/updateTemplate/deleteTemplate`.
+- `packages/client/src/ui/Toolbar.jsx`: категория «Шаблоны» 🎯, инструменты
+  select/burst/emanation/cone/line, селектор дистанции 15/20/30/60 с дефолтами
+  по форме и clear через ConfirmModal.
+- `packages/client/src/ui/i18n.js`: ключи `PF2E.Platform.Toolbar.*` и
+  `PF2E.Platform.Template.*` (RU/EN).
+- `packages/client/src/ui/styles.css`: стили селектора дистанции и индикатора
+  текущей дистанции на кнопке.
+- `packages/client/src/net/network-client.js`: `createTemplate`,
+  `updateTemplate`, `deleteTemplate`, `templates[]` в `updateSceneCanvas`.
+
+### Сервер
+
+- `packages/server/src/room/encounter-session.js`:
+  * `templates: []` в `createEmptySceneCanvas`, `sanitizeSceneCanvas`,
+    `getSceneCanvas`, `createDirectoryEntry` и `updateSceneCanvas`;
+  * `sanitizeTemplate/list` (формы, координаты, дистанция, угол, sourceBox,
+    цвет, ownerId) и `_templateSequence` с восстановлением из session.json;
+  * `createTemplate/updateTemplate/deleteTemplate` с персистентностью и
+    `room:scene-canvas-update`.
+- `packages/server/src/index.js`: WS-обработчики `room:create-template`,
+  `room:update-template`, `room:delete-template`.
+- `packages/server/tests/scenes.test.js`: пустой canvas теперь включает
+  `templates: []`.
+- `packages/server/tests/templates.test.js` (новый, 7 тестов: CRUD, id-sequencing,
+  sanitization, persistence, WS-broadcast).
+- `packages/server/package.json`: регистрация нового теста.
+
+### Тесты и проверка
+
+- `npm run test:core` — **659/659**.
+- `npm run test --workspace=@pf2e/server` — **127/127**.
+- `npm run test --workspace=@pf2e/client` — **140/140**.
+- `npm run build --workspace=@pf2e/client` — успешно, **839 модулей**.
+
+### Изменённые файлы
+
+- `packages/core/src/Core/Rules/measured-templates.js` (новый)
+- `packages/core/src/index.js`
+- `packages/core/tests/measured-templates.test.js` (новый)
+- `packages/core/tests/run-node.js`
+- `packages/client/src/canvas/template-layer.js` (новый)
+- `packages/client/src/canvas/interaction.js`
+- `packages/client/src/main.js`
+- `packages/client/src/net/network-client.js`
+- `packages/client/src/ui/Toolbar.jsx`
+- `packages/client/src/ui/i18n.js`
+- `packages/client/src/ui/styles.css`
+- `packages/server/src/room/encounter-session.js`
+- `packages/server/src/index.js`
+- `packages/server/tests/scenes.test.js`
+- `packages/server/tests/templates.test.js` (новый)
+- `packages/server/package.json`
+- `docs/HANDOFF.md`
+- `docs/ROADMAP.md`
+
+---
+
+## Шаг 8.3 — Расширенный Token HUD, панель активных эффектов и фикс круговых состояний (Фаза 8)
+
+### Feature Readiness
+
+- **goal**: мастер меняет высоту полёта и скрывает токен от игроков через Token
+  HUD; любой пользователь с правами владельца актёра управляет стадиями
+  состояний из верхней правой панели; круговые иконки на самом токене больше
+  не перехватывают клики, не накладываются друг на друга и растут наружу.
+- **pf2e_remaster_rule**: высота полёта (Elevation) — целое число футов,
+  положительное вверх и отрицательное вниз; скрытый токен не существует для
+  игроков, мастер видит его полупрозрачным (Foundry GM-hidden convention,
+  alpha 0.5); стадийные состояния используют максимумы из `conditions.js`
+  (Frightened 1–4, Wounded 1–3 и т.д.), ЛКМ повышает стадию, ПКМ понижает или
+  снимает.
+- **behavior_and_boundaries**: реализованы `elevation`/`hidden` в контракте
+  сцены, бейдж высоты, GM-«Глаз», Top-Right Effects HUD, полный запрет
+  интерактивности иконок на токене и кольцевая раскладка. Token HUD больше не
+  редактирует стадии кликом по иконке на токене — только через панель
+  эффектов. Реактивные ауры отображаются read-only карточкой; их снятие
+  по-прежнему выполняется через настройки актёра/ауры, а не этой панелью.
+- **data_contracts**: scene token `{ id, actorId, gridX, gridY, elevation:
+  number, hidden: boolean }` в `scenes[sceneId].tokens[]` и
+  `baseSceneCanvas.tokens[]`; `TokenLayer.setTokenElevation`,
+  `setTokenHidden`, `toggleTokenHidden`, `getTokenElevation`,
+  `isTokenHidden`; window events `pf2e:token-selection-change`,
+  `pf2e:scene-canvas-changed`, `pf2e:auras-updated`; i18n
+  `PF2E.Platform.Token.*`.
+- **acceptance_tests**: первая иконка строго в левом верхнем углу (−135°);
+  соседние иконки не ближе `iconSize + gap`; при 20 состояниях второе кольцо
+  шире первого и не заходит внутрь токена; `updateSceneCanvas` сохраняет
+  `elevation: 15 / hidden: true`, дефолты `0/false`, отрицательную высоту
+  `-10`; полный прогон Core/Server/Client и production-сборка.
+- **delegated_assumptions**: готовая функция `computeEffectRingPositions`
+  использована без изменения математики; кольцо стартует с левого верхнего
+  угла и идёт по часовой стрелке, как задано в модуле. Правая панель
+  отслеживается DOM-классом `.right-sidebar--collapsed` (376 px / 56 px).
+- **confidence**: 98%.
+
+### Клиент
+
+- `packages/client/src/canvas/effect-ring-layout.js` (новый):
+  * `computeEffectRingPositions({ count, tokenRadius, iconSize, gap })`
+    возвращает `{ x, y, ring, radius, angle }`; первое кольцо начинается с
+    `-3π/4`, ёмкость кольца считается по длине окружности, переполнение
+    расширяет радиус наружу (`baseRadius + ring * step`).
+- `packages/client/src/canvas/token-layer.js`:
+  * `_paintEffects` использует новый layout; контейнер эффектов и каждый
+    бейдж/глиф получают `eventMode = "none"` и `interactiveChildren = false`,
+    обработчики `pointerdown` с иконок удалены — ЛКМ тянет/выделяет токен,
+    ПКМ всегда доходит до Token HUD;
+  * `_createElevationBadge`/`_paintElevationBadge` рисуют компактную
+    контрастную плашку «▲ 15 фт.» / «▼ -10 фт.» (RU/EN через `getLanguage()`)
+    над кольцом состояний и вне полосы HP;
+  * `setTokenElevation`, `setTokenHidden`, `toggleTokenHidden`,
+    `getTokenElevation`, `isTokenHidden` обновляют Pixi напрямую,
+    пересчитывают ауры (`refreshAuras`) и публикуют
+    `pf2e:scene-canvas-changed`;
+  * `_applyVisionToToken` делает `hidden` авторитетным: игрок токен не видит,
+    GM видит его с `visionAlpha = 0.5`;
+  * `serializeScene`/`syncActorTokens`/`applyScenePositions` сохраняют и
+    восстанавливают `elevation` и `hidden`;
+  * `_notifySelectionChange` публикует `pf2e:token-selection-change`
+    (`{ selectedIds }`) для React-панели без перерисовки корня.
+- `packages/client/src/ui/overlays/TokenHUD.jsx`:
+  * виджет Elevation: кнопки −5 / +5, текстовое поле (`15`, `+10`, `-5`, `0`),
+    Enter/blur фиксируют значение, Escape закрывает HUD;
+  * GM-кнопка «Глаз» (открытый/перечёркнутый глаз) переключает `token.hidden`,
+    обновляет alpha, вызывает `visionLayer.refresh()` и сохранение сцены;
+  * HUD перемонтируется по `key={payload.tokenId}` при переходе на другой
+    токен.
+- `packages/client/src/ui/overlays/ActiveEffectsHUD.jsx` (новый):
+  * fixed-панель `top: 16px`, `right: 376px` / `56px` (отслеживание
+    `.right-sidebar--collapsed` через MutationObserver);
+  * показывается только при ровно одном выделенном токене и наличии условий
+    или аур; карточки 38×38, иконки из `conditions.js`, бейдж стадии,
+    всплывающие названия, read-only карточки аур;
+  * ЛКМ повышает стадию до максимума, ПКМ понижает на 1 или снимает условие;
+    действия доступны только при `canEditActor`/GM и сохраняются через
+    `networkClient.updateActor`;
+  * подсказка «ЛКМ: +1 стадия · ПКМ: -1 / снять» (RU/EN).
+- `packages/client/src/ui/overlays/OverlayHost.jsx` — монтирует
+  `ActiveEffectsHUD` рядом с Token HUD.
+- `packages/client/src/ui/i18n.js` — ключи `PF2E.Platform.Token.*` для RU/EN.
+- `packages/client/src/ui/styles.css` — стили Elevation-виджета, «Глаза» и
+  Top-Right Effects HUD.
+- `packages/client/tests/effect-ring-layout.test.js` (новый, 3 теста) и
+  регистрация в `packages/client/package.json`.
+
+### Сервер
+
+- `packages/server/src/room/encounter-session.js`:
+  * `sanitizeTokenList` нормализует каждый токен: `elevation` — целое число
+    (по умолчанию 0, поддержан legacy `elevationFt`), `hidden` — boolean
+    (по умолчанию false);
+  * `sanitizeSceneCanvas` использует `sanitizeTokenList`, поэтому
+    `updateSceneCanvas`, `getSceneCanvas`, активация сцены, broadcast и
+    `session.json` сохраняют оба поля;
+  * `createToken` принимает и сохраняет `elevation`/`hidden` с теми же
+    дефолтами.
+- `packages/server/tests/tokens.test.js` (+1 тест): round-trip
+  `elevation: 15 / hidden: true`, дефолты `0/false`, отрицательная высота
+  `-10` и проверка `scenes[sceneId].tokens[]`.
+
+### Тесты и проверка
+
+- `npm run test:core` — **659/659**.
+- `npm run test --workspace=@pf2e/server` — **128/128**.
+- `npm run test --workspace=@pf2e/client` — **143/143**.
+- `npm run build --workspace=@pf2e/client` — успешно, **841 модуль**.
+
+### Изменённые файлы
+
+- `packages/client/src/canvas/effect-ring-layout.js` (новый)
+- `packages/client/src/canvas/token-layer.js`
+- `packages/client/src/ui/overlays/ActiveEffectsHUD.jsx` (новый)
+- `packages/client/src/ui/overlays/OverlayHost.jsx`
+- `packages/client/src/ui/overlays/TokenHUD.jsx`
+- `packages/client/src/ui/i18n.js`
+- `packages/client/src/ui/styles.css`
+- `packages/client/tests/effect-ring-layout.test.js` (новый)
+- `packages/client/package.json`
+- `packages/server/src/room/encounter-session.js`
+- `packages/server/tests/tokens.test.js`
+- `docs/HANDOFF.md`
+- `docs/ROADMAP.md`
+
+# Шаг 9.1 — Трекер Умирания, Ранения и Обречённости (Фаза 9)
+
+## 0. Feature Readiness
+
+- **goal**: автоматически вести `Dying / Wounded / Doomed` при изменении HP,
+  показывать интерактивный трекер черепов в листе, выполнять Recovery Check и
+  напоминать о нём в начале хода умирающего бойца.
+- **pf2e_remaster_rule**: падение с HP > 0 до 0 даёт `Dying 1 + Wounded`
+  (критический удар — `2 + Wounded`); повторный урон при 0 HP добавляет 1
+  (критический — 2). Максимум Dying = `max(1, 4 - Doomed)`; достижение
+  максимума = смерть. Recovery Check — плоский `1d20` без модификаторов против
+  `DC = 10 + current Dying`: крит. успех −2, успех −1, провал +1, крит. провал
+  +2; Nat 20/Nat 1 сдвигают степень на одну. Dying 0 после проверки = стабилизация
+  и `Wounded +1`. Лечение с 0 HP снимает Dying и Unconscious и даёт `Wounded +1`.
+- **behavior_and_boundaries**: реализованы чистый core-модуль, синхронизация
+  `system.conditions` ↔ `system.attributes.dying/wounded/doomed`, автоматические
+  переходы из карточек урона/лечения, ручного HP в Token HUD и листе, трекер
+  черепов, кнопка Recovery Check, чат-карточки результата и серверное
+  напоминание при `nextTurn`. Вне рамок: автоматическое лечение/стабилизация
+  заклинаниями и особая смерть от эффектов `death` (используется общий переход
+  HP).
+- **data_contracts**: `system.conditions[]` (`value`, `value2`, `label`),
+  `system.attributes.dying/wounded/doomed = { value, max }`, событие
+  `room:update-actor`, чат-карточки `recovery-reminder` / `recovery-check`.
+- **acceptance_tests**: `packages/core/tests/dying-and-recovery.test.js` —
+  19 тестов (все переходы HP, Doomed/maxDying, 4 исхода Recovery Check,
+  Nat 20/Nat 1, стабилизация и смерть).
+- **delegated_assumptions**: d20 Recovery Check на клиенте берётся из
+  `crypto.getRandomValues`, карточка результата отправляется в чат; серверный
+  roll pipeline для этой проверки не дублируется.
+- **confidence**: 97%.
+
+## 1. Ядро
+
+- `packages/core/src/Core/Rules/dying-and-recovery.js` (новый, UMD):
+  `getMaxDying`, `getRecoveryCheckDC`, `resolveRecoveryCheck`,
+  `evaluateHpTransition` — точные формулы Remastered без побочных эффектов.
+- `packages/core/src/index.js`: модуль экспортирован как
+  `Rules.DyingAndRecovery`.
+- `packages/core/src/actor/prepare-data.js`:
+  * `readDyingState(system)` читает `dying/wounded/doomed/unconscious/dead` из
+    `system.conditions` в форматах `value`, `name`, `slug`, `value.value`,
+    `value.value2`, `stage`, а также из legacy `system.attributes.*`;
+  * `synchronizeDyingConditions(system, overrides)` — единый источник истины:
+    обновляет условия и `system.attributes.dying/wounded/doomed`, при
+    достижении `maxDying` заменяет Dying на Dead и снимает Unconscious;
+    Dying всегда включает Unconscious;
+  * `prepareActorSystem()` вызывает синхронизацию до расчёта производных
+    значений, поэтому лист/сервер/токен видят одинаковые числа;
+  * в `createDefaultCharacterSystem()` добавлены `attributes.dying/wounded/doomed`.
+- `packages/core/tests/dying-and-recovery.test.js` (новый) зарегистрирован в
+  `tests/run-node.js`.
+
+## 2. Клиент
+
+- `packages/client/src/ui/dying-state.js` (новый): подготовка `system` для
+  одного `room:update-actor` — `systemWithHpChange` (HP + переход),
+  `systemWithRecoveryCheck`, `systemWithDyingStage`, `systemWithDeathValues`,
+  `rollRecoveryD20`, чтение состояния.
+- `packages/client/src/ui/damage-application.js`: `computeTargetDamage` передаёт
+  `isCritical = multiplier === 2`; `computeTargetDamage/Healing` возвращают
+  `transition` и готовый `system` с HP и условиями.
+- `packages/client/src/ui/ChatPanel.jsx`: тост-отчёт дополняется состоянием
+  («Умирание N», «Очнулся (Ранен N)», «Мёртв»); карточки
+  `recovery-reminder`/`recovery-check`, кнопка броска и применение результата.
+- `packages/client/src/ui/overlays/TokenHUD.jsx`: ручной ввод HP и сетка
+  состояний проходят через общий синхронизатор.
+- `packages/client/src/ui/overlays/ActiveEffectsHUD.jsx`: изменение
+  Dying/Wounded/Doomed/Unconscious/Dead обновляет и условия, и атрибуты.
+- `packages/client/src/ui/windows/CharacterSheet.jsx`: панель «Состояние при
+  смерти» под HP — черепа Dying (ЛКМ +1 / ПКМ −1), счётчики Wounded/Doomed,
+  бейдж «Мёртв» и кнопка Recovery Check с КС; ручной HP использует общий переход.
+- `packages/client/src/ui/conditions.js`, `character-data.js`: иконка/метка `dead`.
+- `packages/client/src/ui/i18n.js`: RU/EN ключи `PF2E.Platform.Dying.*`,
+  `PF2E.Platform.Condition.Dead`.
+- `packages/client/src/ui/styles.css`: стили трекера черепов и чат-карточек.
+
+## 3. Сервер
+
+- `packages/server/src/room/encounter-session.js`:
+  * `CHAT_CARD_TYPES` расширен `recovery-reminder` и `recovery-check`;
+    `normalizeChatCard()` валидирует `actorId`, `dying`, `wounded`, `doomed`,
+    `d20`, `dc`, `newDying`, `newWounded`, `outcomeKey`, `stabilized`, `dead`;
+  * `_triggerDyingRecoveryReminder()` в `nextTurn()` публикует системную
+    карточку, если активный боец имеет `dying > 0` и `HP === 0`;
+  * `result.dyingReminder` передаётся вызывающему коду.
+- `packages/server/src/index.js`: `room:next-turn` рассылает `room:chat-update`
+  при наличии `surfaceHazard` **или** `dyingReminder`.
+
+## 4. Тесты и проверка
+
+- Core: `npm run test:core` — **678/678** (45 suite; +19 новых тестов 9.1).
+- Server: `npm run test --workspace=@pf2e/server` — **128/128**.
+- Client: `npm run test --workspace=@pf2e/client` — **143/143**.
+- Client build: `npm run build --workspace=@pf2e/client` — успешно,
+  **845 модулей**.
+
+---
+
+## Phase 9.2 — Компактный статблок NPC / Бестиария и Опасностей
+
+### Feature Readiness
+- **goal**: GM/наблюдатель открывает NPC или Hazard из директории Актёров и получает компактный статблок в стиле PF2e Remastered Bestiary; атаки, урон, спасброски, навыки и восприятие брошены в чат с таргетингом/флангом/укрытием и IWR; карточку монстра можно перетащить из Компендиума в директорию Актёров.
+- **pf2e_remaster_rule**: MAP обычного удара `0/-5/-10`, agile `0/-4/-8`; степени успеха и тактический контекст считает существующий `Rules.AttackResolution` на сервере; урон передаёт `damageType` + traits для IWR; Hazard использует `Hardness`, `Stealth DC = 10 + Stealth mod`, `isComplex`, `Disable`, `Routine`, `Reset`.
+- **behavior_and_boundaries**: реализованы компактный NPC/Hazard sheet, кликабельные проверки, 3 кнопки MAP на удар, кнопки урона с типом и признаками, заклинания по кругам, раскрываемые ability-блоки, Hazard-блоки, Drag-and-Drop Бестиарий → Актёры и создание Hazard в модалке. Не реализованы редактирование произвольных полей статблока (кроме текущих HP) и отдельный каталог Hazard в Компендиуме.
+- **data_contracts**:
+  - `packages/core`: `Actor.NpcStatblock.prepareNpcStatblock(actor)` → `{ level, rarity, size, traits, ac, hp, hardness, immunities, weaknesses, resistances, saves, abilities, perception, languages, skills, speed, strikes[], interactionAbilities[], defensiveAbilities[], offensiveAbilities[], spellcasting[], equipment[], hazard? }`.
+  - `actor.actorType` теперь принимает `character | npc | hazard`; `createDirectoryEntry("actors", …)` сохраняет `system`, `items`, `img`, `level`.
+  - Атака NPC: `sendChatMessage({ text: "/r 1d20…", roll: buildAttackRollPayload({ actor }) })`.
+  - Урон NPC: `attack-card` с `damageFormula`, `damageType`, `damageTraits`.
+- **acceptance_tests**: Core `packages/core/tests/npc-statblock.test.js` — 7 тестов (NPC-документ, IWR/скорости, agile/обычный MAP, группы способностей, заклинания, Hazard). Server `packages/server/tests/actors.test.js` — импорт NPC с полным `system`/`items` и Hazard-актёр.
+- **delegated_assumptions**: none.
+- **confidence**: 97%.
+
+### 1. Ядро
+- `packages/core/src/actor/npc-statblock.js` — готовый UMD-модуль `prepareNpcStatblock` / `readActionGlyph`; без DOM и сетевых зависимостей.
+- `packages/core/src/index.js` — экспорт `Actor.NpcStatblock`.
+- `packages/core/tests/npc-statblock.test.js` — зарегистрирован в `tests/run-node.js`.
+- Разбор: признак `agile` даёт MAP `-4/-8`, обычный удар `-5/-10`; `thrown`/`range-*`/`weaponType=ranged` относят удар к дальнему; action-иконки `1/2/3/R/F`, passive без иконки; Hazard получает `stealthDc = 10 + stealthMod`.
+
+### 2. Клиент
+- `packages/client/src/ui/windows/NpcSheet.jsx` — компактное перетаскиваемое/изменяемое окно (по умолчанию 560×760):
+  * шапка с портретом `resolveIconPath`, названием, «Существо N» / «Опасность N · Сложная|Простая», HP-полем с `+N/-N` и кнопкой `🎲 Инициатива` (`sendIntent("roll-initiative", { actorId })`);
+  * цветные теги редкости/размера/признаков;
+  * Восприятие, чувства, языки, навыки одной строкой (ЛКМ — бросок, ПКМ/👁 — тайный), модификаторы характеристик, предметы, Interaction-способности;
+  * защита: КБ, 3 спасброска (кликабельные), HP, для Hazard — Твёрдость и Скрытность (mod + DC), IWR, Defensive Abilities;
+  * атаки: скорость, удары с 3 кнопками MAP (`+12/+7/+2` или `+12/+8/+4`) через `buildAttackRollPayload`, кнопки урона с типом/признаками через `attack-card`, эффекты атаки, заклинания по кругам с отправкой карточки, Offensive Abilities;
+  * Hazard: Описание срабатывания, Обезвреживание, Рутина, Сброс;
+  * права: `canViewActor` / `canEditActor`, как у `CharacterSheet`.
+- `packages/client/src/ui/sidebar/RightSidebar.jsx` — `npc`/`hazard` открываются через `NpcSheet`, остальные через `CharacterSheet`.
+- `packages/client/src/ui/sidebar/DirectoryPanel.jsx`:
+  * в модалке создания актёра добавлен тип «Опасность (Hazard)»;
+  * на панель Актёров добавлен `onDragOver`/`onDrop`: карточка `compendium-item` категории `monsters` догружается через `GET /api/compendiums/monsters/:id?lang=…` и создаётся через `room:create-actor` с `actorType`, `level`, `img`, `system`, `items`.
+- `packages/client/src/ui/i18n.js` — RU/EN ключи `PF2E.Platform.Npc.*` (Существо, Опасность, Сложная/Простая, Твёрдость, Скрытность, Обезвреживание, Рутина, Сброс, Ближний, Дальний, Предметы, чувства, заклинания и т.д.) и `PF2E.Platform.Directory.*` для Hazard/Drag-and-Drop.
+- `packages/client/src/ui/styles.css` — стили компактного Бестиария, тегов редкости, MAP/урона, Hazard-блоков и drop-target директории.
+
+### 3. Сервер
+- `packages/server/src/room/encounter-session.js` — `createDirectoryEntry("actors", …)` принимает `actorType: "hazard"` и сохраняет `system` + `items` без потери полей.
+- `packages/server/tests/actors.test.js` — тест импорта NPC с полным `system`/`items` и Hazard-актёра.
+
+### 4. Тесты и сборка
+- Core: `npm run test:core` — **685/685** (46 suites; +7 тестов 9.2).
+- Server: `npm run test --workspace=@pf2e/server` — **129/129**.
+- Client: `npm run test --workspace=@pf2e/client` — **143/143**.
+- Client build: `npm run build --workspace=@pf2e/client` — успешно, **849 модулей**.
+
+---
+
+## Phase 9.3 — Расширение Rule Elements (ChoiceSet, DamageDice, Strike)
+
+### Feature Readiness
+- **goal**: черты/классы/наследия с `ChoiceSet` спрашивают выбор у игрока и сразу включают его в предикаты; `DamageDice` добавляет типизированные кубики к урону подходящих ударов; `RuleElement: Strike` создаёт полноценные атаки (когти, укусы, превращения) во вкладке «Бой».
+- **pf2e_remaster_rule**: выбор `ChoiceSet` хранится в `flags.pf2e.rulesSelections[flag]`; `rollOption` становится активной опцией (`<rollOption>:<value>`, `<flag>:<value>`, `<value>`). `DamageDice` складывает дополнительные кости с указанием `damageType` и проверяет `predicate`. `Strike` использует владение категорией (unarmed/simple/martial/advanced), Dex для finesse/ranged и Str для ближнего боя, MAP `0/-5/-10` или `0/-4/-8` для agile, урон `base + Str` для melee.
+- **behavior_and_boundaries**: реализованы извлечение ChoiceSet, последовательная модалка, запись выбора на актёра и предмет, `adjustName`, применение `DamageDice` к `strike-damage`/`damage`/`all`/`<slug>-damage`, генерация RuleElement-ударов и идемпотентная повторная подготовка. Не реализованы выборы с зависимостями от других ChoiceSet (каскадные `choices` из `@actor`), `GrantItem`-побочные эффекты и замена базового безоружного удара (`replaceBasicUnarmed`).
+- **data_contracts**:
+  - `Rules.RuleElementsExt` → `{ extractChoiceSets, collectChoiceRollOptions, collectDamageDice, collectRuleStrikes }`.
+  - `actor.system.flags.pf2e.rulesSelections[flag]` и `actorItem.flags.pf2e.rulesSelections[flag]` — сохранённый выбор.
+  - `actor.system.ruleChoiceOptions: string[]` — подготовленные опции ChoiceSet.
+  - `strike.bonusDamageDice[]` → `{ selectors, diceNumber, dieSize, formula, damageType, label, sourceItemId }`; `strike.damage` содержит например `1d8+4 + 1d6 [fire]`.
+  - RuleElement-удар: `{ id: "rule-strike-…", source: "rule", slug, category, attackAbility, attack, attackMap, attackMap2, map, map2, baseDamage, damage, damageBonus, damageType, traits, unarmed, ranged, ruleItemId }`.
+- **acceptance_tests**: `packages/core/tests/rule-elements-ext.test.js` — ChoiceSet извлекает варианты и активирует `barbarian:instinct:dragon`; DamageDice применяется только при истинном предикате, масштабируется `ceil(@actor.level/6)` и не дублируется при повторной подготовке; `Strike` создаёт когти (unarmed/finesse/agile, `1d6 slashing`, Dex, MAP `-4/-8`, урон `+Str`).
+- **delegated_assumptions**: none.
+- **confidence**: 97%.
+
+### 1. Ядро
+- `packages/core/src/Core/Rules/rule-elements-ext.js` — готовый UMD-модуль `RuleElementsExt` (ChoiceSet, RollOptions, DamageDice, Strike), без DOM/сети.
+- `packages/core/src/index.js` — экспорт `Rules.RuleElementsExt`.
+- `packages/core/src/actor/prepare-data.js`:
+  * `activeRollOptions()` читает `system.ruleChoiceOptions` и (при передаче items) выборы ChoiceSet; `rulePredicatesPass()` принимает полные namespace-опции напрямую.
+  * `prepareActorSystem()` вычисляет `system.ruleChoiceOptions` до сбора модификаторов и передаёт полный список `items` в `prepareStrikes()`.
+  * `prepareStrikes(system, items)` добавляет удары из `collectRuleStrikes()`, пересчитывает базовый кулак, применяет `DamageDice` через `applyBonusDamageDice()`; сгенерированные удары (`source: "rule"`, `rule-strike-*`) удаляются и пересоздаются при каждой подготовке.
+- `packages/core/tests/rule-elements-ext.test.js` — 4 теста, зарегистрированы в `tests/run-node.js`.
+
+### 2. Клиент
+- `packages/client/src/ui/windows/character/ChoiceSetModal.jsx` — модалка на `ModalShell`: заголовок/подсказка, радио-карточки вариантов, кнопки «Выбрать»/«Отмена».
+- `packages/client/src/ui/windows/CharacterSheet.jsx`:
+  * Promise-backed `requestChoice()`/`settleChoice()` открывает ChoiceSet последовательно;
+  * `resolveChoiceSets()` пишет выборы в `actor.system.flags.pf2e.rulesSelections` и `item.flags.pf2e.rulesSelections`, добавляет выбранный label в название при `adjustName`;
+  * используется при добавлении черты (`addCompendiumFeat`) и выборе класса/родословной/наследия/предыстории (`applyCompendiumSelection`).
+- `packages/client/src/ui/windows/character/character-data.js` — реэкспорт `extractChoiceSets`.
+- `packages/client/src/ui/windows/character/CharacterTabs.jsx` — `CombatTab` показывает бонусные кости (`1d6 огонь`) рядом с формулой урона.
+- `packages/client/src/ui/i18n.js` — RU/EN `PF2E.Platform.ChoiceSet.*` и `PF2E.Platform.Sheet.BonusDamage*`.
+- `packages/client/src/ui/styles.css` — стили радио-карточек ChoiceSet и подписи бонусного урона.
+
+### 3. Сервер
+- Изменений не требуется: `room:update-actor` уже сохраняет `system.flags` и `items[].flags` без потери полей.
+
+### 4. Тесты и сборка
+- Core: `npm run test:core` — **689/689** (47 suites; +4 теста 9.3).
+- Server: `npm run test --workspace=@pf2e/server` — **129/129**.
+- Client: `npm run test --workspace=@pf2e/client` — **143/143**.
+- Client build: `npm run build --workspace=@pf2e/client` — успешно, **853 модуля**.
+
+---
+
+## Phase 9.4 — Интерактивные текстовые теги (`@Check`, `@Damage`, `@UUID`)
+
+### Feature Readiness
+- **goal**: описания заклинаний, черт, предметов, NPC/Hazard-способностей, сообщений чата и страниц журнала превращают Foundry-теги `@Check[...]`, `@Damage[...]`, `@UUID[...]` в кликабельные чипы: бросок проверки/спасброска, бросок урона с кнопками IWR и открытие документа компендиума.
+- **pf2e_remaster_rule**: спасбросок с КС использует существующий контракт `card` + `roll.kind = "save"` (степени успеха и Basic Save считает сервер); проверка навыка/Восприятия — `1d20 + модификатор` из подготовленного актёра; плоская проверка — чистый `1d20`. Урон передаёт `damageType` + `damageTraits`, поэтому Шаг 7.2 применяет IWR. UUID-ссылка только открывает документ и никогда не исполняет его данные.
+- **behavior_and_boundaries**: реализованы парсер токенов без HTML-инъекций, чипы `🎲`/`💥`/`📖`, бросок спасброска по выбранным токенам (или переданному `actor`), бросок навыка/Восприятия/плоской проверки, `/r <formula>` с `damage-card`, поиск UUID в компендиуме и директориях, открытие `ItemSheetModal`, предпросмотр журнала. Не реализованы вложенные `@Check` внутри `@Damage` и произвольные lore-навыки с двоеточием в `type` (парсер трактует их как flat).
+- **data_contracts**:
+  - `parseEnrichedText(text)` → `text[] | { type:"check", checkType, dc, basic, label, raw }[] | { type:"damage", formula, damageType, traits, label, raw }[] | { type:"uuid", uuid, targetSlug, label, raw }[]`.
+  - Спасбросок: `sendChatMessage({ text, card: { type:"spell-card", saveType, dc, basicSave }, roll: { kind:"save", saveType, dc, basic, targets } })`.
+  - Урон: `sendChatMessage({ text:"/r <formula> …", card: { type:"damage-card", name, damageType, damageTraits, description } })`.
+  - UUID: `GET /api/compendiums/:category?search=…&limit=10&lang=…` → `GET /api/compendiums/:category/:id?lang=…` (кэш в памяти по `uuid|lang`).
+- **acceptance_tests**: `packages/client/tests/text-enricher.test.js` — 7 тестов: `@Check[type:reflex|dc:22|basic]`, `@Check[athletics|dc:15]{Залезть}`, `@Damage[6d6[fire]]`, `@Damage[(1d8+4)[slashing,magical]]`, `@UUID[Compendium.pf2e.spells-srd.Item.Fireball]{Огненный шар}`, смешанный текст без потери фрагментов, пустой/null ввод.
+- **delegated_assumptions**: regex внешнего тега расширен на один уровень вложенных скобок, потому что Foundry-урон содержит `[type]` внутри `@Damage[...]`; без этого тест и реальные данные не разбираются. Для UI-тестов Node не поднимает React/DOM — проверяется чистый парсер, а сборка Vite проверяет JSX-интеграцию.
+- **confidence**: 97%.
+
+### 1. Парсер и компонент
+- `packages/client/src/ui/text-enricher.js` (новый): `parseEnrichedText` + `parseCheckParams` / `parseDamageParams` / `parseUuidParams`; возвращает только plain-токены, поэтому рендер не использует `dangerouslySetInnerHTML`.
+- `packages/client/src/ui/EnrichedText.jsx` (новый): `{ text, actor, defaultDc, className }`.
+  * текстовые токены рендерятся как есть с сохранением переносов;
+  * `check` — чип `🎲`: спасбросок с КС отправляет save-card, иначе `/r 1d20±мод`; модификатор берётся из `prepareActorData` (`saveModifier` / `skillModifier` / `perceptionModifier`), flat — 0;
+  * `damage` — чип `💥`: `/r <formula>` + `damage-card` (`damageType`, `damageTraits`), поэтому под бросом появляются кнопки IWR;
+  * `uuid` — чип `📖`: поиск по категории из pack-имени и fallback по всем категориям, затем директории; результат открывается в `ItemSheetModal`.
+- `packages/client/src/ui/styles.css`: `.pf2e-enriched`, `.pf2e-inline-roll--check`, `.pf2e-inline-roll--damage`, `.pf2e-inline-uuid`, стили предпросмотра журнала и Hazard-текста.
+
+### 2. Интеграция
+- `packages/client/src/ui/windows/character/ItemSheetModal.jsx`: описание предмета/заклинания/черты рендерится через `EnrichedText` с необязательным `actor`.
+- `packages/client/src/ui/windows/character/CharacterTabs.jsx`: `InlineDescription` и `FeatCard` принимают `actor`; описания предметов, заклинаний и черт обогащаются; `InventoryTab`/`FeatsTab` получают `actor` из `commonTabProps`.
+- `packages/client/src/ui/windows/NpcSheet.jsx`: описания способностей, Hazard-блоки (Trigger/Disable/Routine/Reset) и Notes используют `attackerSnapshot` как `actor`.
+- `packages/client/src/ui/ChatPanel.jsx`: текст сообщения и описание карточки рендерятся через `EnrichedText`.
+- `packages/client/src/ui/windows/JournalSheet.jsx`: кнопка `👁 Предпросмотр` показывает обогащённый текст поверх WYSIWYG-редактора; `contenteditable` не затрагивается.
+- `packages/client/src/ui/i18n.js`: RU/EN `PF2E.Platform.Enricher.*`.
+
+### 3. Сервер
+- Изменений не требуется: используются существующие `GET /api/compendiums/:category[/:id]` и `room:chat-message` с `card`/`roll`.
+
+### 4. Тесты и сборка
+- Client: `npm run test --workspace=@pf2e/client` — **150/150** (+7 тестов `tests/text-enricher.test.js`).
+- Server: `npm run test --workspace=@pf2e/server` — **129/129**.
+- Core: `npm run test:core` — **689/689**.
+- Client build: `npm run build --workspace=@pf2e/client` — успешно, **855 модулей**.
+
+---
+
+## Phase 9.5 — Программируемые JS-макросы на Хотбаре
+
+### Feature Readiness
+- **goal**: пользователь открывает редактор скрипт-макроса на любом из десяти слотов Хотбара (1–0), пишет JS-код с безопасным API стола, выполняет его кнопкой «▶ Выполнить», сохраняет в `localStorage` и запускает кликом или горячей клавишей вместе с обычными макросами бросков.
+- **pf2e_remaster_rule**: макросы не меняют правила PF2e сами по себе. Мутации HP идут через стандартный `room:update-actor` (владелец/ GM-права и серверная матрица Ownership), броски и сообщения — через `room:chat-message`/`/r` (сервер сам считает степени успеха и фильтрует видимость). HP всегда зажимается в `[0, max]`; уровни темноты ограничены `light | dim | dark`.
+- **behavior_and_boundaries**: реализованы движок `runScriptMacro` на `AsyncFunction` в `try/catch`, замороженный фасад `buildMacroApi` (`toast`, `chat`, `roll`, `tokens.selected/targeted/all`, `actors.list/get/setHp`, `scene.getDarkness/setDarkness`), три пресета, модальный редактор с полями названия/иконки, textarea кода, шпаргалкой API, тестовым запуском, сохранением и удалением, контекстное меню слота и отображение скрипт-макросов с бейджем `JS`. Вне рамок: сетевые `fetch`-вызовы, доступ к `window`/`document`/`localStorage` из кода макроса, отложенные таймеры и постоянные фоновые процессы; встроенные пресеты не создают серверных команд, которых нет в текущем API.
+- **data_contracts**:
+  - Hotbar-макрос: `{ type: "script", actorId: null, actionId: null, name, icon, text, plain, visibility, meta: null, code }` в `pf2e.hotbar.v1:<userId>` (`localStorage`); обычные roll-макросы сохраняют прежнюю форму без `code`.
+  - `buildMacroApi({ networkClient, directories, role, myUserId, showToast, pf2eGlobal })` → frozen `api`; `runScriptMacro(code, api)` → `Promise<{ ok: true, result? } | { ok: false, error }>`.
+  - Мутации: `networkClient.updateActor(actorId, { system })` и `networkClient.sendChatMessage({ text, visibility })`; ошибки скрипта не всплывают в React, а показываются тостом и блоком статуса редактора.
+- **acceptance_tests**: `packages/client/tests/macro-runner.test.js` — 7 тестов (три пресета; async `chat`/`roll`/`setHp` с clamp 999→max и −5→0; выбранные/таргетированные токены и темнота; синтаксическая ошибка; runtime throw и rejected promise; пустой скрипт/возврат значения; деградация без сети). `packages/client/tests/hotbar.test.js` — +2 теста (`normalizeMacro` для `type: "script"`, сохранение формы roll-макроса без `code`, `executeMacro` со скриптом и тостом ошибки).
+- **delegated_assumptions**: редактор вызывает тот же `runScriptMacro`, что и Хотбар, поэтому тестовый запуск реально применяет HP/свет (постановка требует «тестовый запуск»). `api.scene.setDarkness` дополнительно поддерживает фактический метод `LightLayer.setDarkness(level)`, потому что в готовом движке было только имя `setDarknessLevel`; прямое присваивание `darknessLevel` без перерисовки оставлено последним fallback.
+- **confidence**: 98%.
+
+### 1. Движок и API
+- `packages/client/src/ui/macro-runner.js` (новый):
+  * `MACRO_PRESETS` — «Вылечить всю партию» (`actors.setHp` по всем character), «Ночное освещение» (`scene.getDarkness/setDarkness`), «Тайное Восприятие партии» (`roll(..., { visibility: "blind" })`).
+  * `buildMacroApi()` возвращает `Object.freeze`-фасад, методы которого не раскрывают `networkClient`, Pixi-контейнеры или приватные ссылки; `tokens.*` возвращают только запрошенные токены, `actors.setHp` клонирует `system` через `structuredClone`.
+  * `runScriptMacro(code, api)` создаёт `AsyncFunction("api", '"use strict";\n' + code)`, ждёт результат и возвращает структурированный `{ ok, error }` вместо исключения.
+
+### 2. Хотбар и редактор
+- `packages/client/src/ui/hotbar-macros.js`:
+  * `MACRO_TYPES.SCRIPT = "script"` и глиф `📜`;
+  * `normalizeMacro()` принимает `code`, допускает макрос с одним лишь кодом (имя по умолчанию «Скрипт») и не добавляет `code` к roll-макросам;
+  * `buildMacroChatMessage()` возвращает `null` для скриптов;
+  * `executeMacro()` — async: для `type: "script"` строит API из `options.apiContext` и запускает `runScriptMacro`; при ошибке показывает тост `Ошибка макроса «…»: …`; для остальных типов сохранено прежнее поведение чата (попутно исправлена неинициализированная переменная `normalized`).
+- `packages/client/src/ui/MacroEditorModal.jsx` (новый): модалка слота с полями «Название»/«Иконка» (по умолчанию ⚡), кнопками трёх пресетов, моноширинной textarea (`rows=13`), раскрывающейся шпаргалкой API, кнопками «▶ Выполнить», «Сохранить», «Удалить макрос» и «Отмена»; Esc и клик по фону закрывают окно; ошибки выводятся и в блок статуса, и в тост.
+- `packages/client/src/ui/Hotbar.jsx`:
+  * клик по пустому слоту открывает редактор, клик по заполненному запускает макрос;
+  * ПКМ открывает компактное контекстное меню «📜 Редактировать скрипт» / «🗑 Очистить слот» (fixed-позиция по курсору, закрытие по клику вне/Esc);
+  * скрипт-слот получает класс `hotbar__slot--script` и бейдж `JS`; эмодзи-иконки рендерятся как глиф, пути — через `resolveIconPath` (импортирован отсутствовавший `handleIconError`);
+  * горячие клавиши 1–0 продолжают работать и не срабатывают, пока открыт редактор или фокус в поле ввода.
+- `packages/client/src/ui/styles.css`: стили `.hotbar__slot--script`, `.hotbar__script-badge`, `.hotbar__slot-menu`, `.macro-editor*` (пресеты, код, шпаргалка, статусы, danger-кнопка, адаптив).
+- `packages/client/src/ui/i18n.js`: RU/EN `PF2E.Platform.Hotbar.*` и `PF2E.Platform.Macro.*` (заголовок, поля, пресеты, шпаргалка, кнопки, пустой код/имя, успех/ошибка запуска, подтверждение удаления, бейдж скрипта).
+
+### 3. Совместимость и безопасность
+- Десять слотов и формат `pf2e.hotbar.v1:<owner>` не менялись: drag-and-drop макросов из листа, `buildMacroChatMessage`, damage/attack-метаданные и localStorage работают как раньше.
+- Скрипт получает только явный `api`; любые изменения актёра/чата/сцены проходят через существующие `NetworkClient`-команды, поэтому серверная проверка владельца и GM-права не обходится.
+- Ошибки `AsyncFunction` (CompileError, throw, rejected promise) перехватываются внутри `runScriptMacro` и не роняют приложение.
+
+### 4. Тесты и сборка
+- Client: `npm run test --workspace=@pf2e/client` — **159/159** (`macro-runner.test.js` +7, `hotbar.test.js` +2).
+- Server: `npm run test --workspace=@pf2e/server` — **129/129**.
+- Core: `npm run test:core` — **689/689**.
+- Client build: `npm run build --workspace=@pf2e/client` — успешно, **857 модулей**.
+
+### Изменённые файлы
+- `packages/client/src/ui/macro-runner.js` (новый)
+- `packages/client/src/ui/MacroEditorModal.jsx` (новый)
+- `packages/client/src/ui/hotbar-macros.js`
+- `packages/client/src/ui/Hotbar.jsx`
+- `packages/client/src/ui/i18n.js`
+- `packages/client/src/ui/styles.css`
+- `packages/client/tests/macro-runner.test.js` (новый)
+- `packages/client/tests/hotbar.test.js`
+- `packages/client/package.json`
+- `docs/HANDOFF.md`
+- `docs/ROADMAP.md`
+
+---
+
+## Phase 10.1 — Панель базовых действий (Basic Action Macros / BAM)
+
+### Feature Readiness
+- **goal**: выделенный токен открывает окно базовых действий PF2e Workbench-стиля (Столкновение / Исследование / Свободное время), видит ранговую подсветку навыков, кнопки MAP/Agile и КС Лечения ран, а бросок автоматически сравнивается с КС защиты каждой цели `T` и появляется в чате с цветными степенями успеха.
+- **pf2e_remaster_rule**: модификатор проверки берётся только с действующего (выделенного) актёра; КС защиты цели = `10 + Fortitude/Reflex/Will/Perception/Deception mod`. Степени успеха: `total >= DC + 10` — крит. успех, `total >= DC` — успех, `total <= DC - 10` — крит. провал, иначе провал; Nat 20/Nat 1 сдвигают степень на одну. MAP `-5/-10`, Agile `-4/-8`; действия без признака Attack MAP не получают. Секретные проверки (Recall Knowledge, Hide, Sneak, Seek, Sense Motive, Gather Information) используют `visibility: "blind"`.
+- **behavior_and_boundaries**: реализованы готовый список из 41 действия, три вкладки, цвета рангов `U/T/E/M/L`, отображение модификатора, MAP-кнопки и Agile-режим, fixed DC 15/20/30/40 для Лечения ран, карточки использования для действий без навыка, `shield-raised`/`prone` через `room:update-actor`, серверный d20 и per-target `rollData`, RU/EN локализация и приёмка в тестах. Вне рамок: автоматическое списание действий/раундов, автоприменение состояний Demoralize/Trip/Grapple к цели, отдельный каталог базовых действий в Компендиуме и произвольные DC вне списка fixedDcs.
+- **data_contracts**:
+  - `Rules.BasicActions` → `{ BASIC_ACTIONS, getActionById, getActorSkillData, getTargetDC, resolveBasicActionCheck }`.
+  - Клиентский `roll`: `{ kind: "basic-action", actionId, dcType, dc?, targets: [{ tokenId, actorId, name, dc }] }`.
+  - Серверный `message.rollData`: `{ type: "basic-action", actionId, dcType, d20, total, dc, degree, outcomeKey, targets: [{ tokenId, actorId, name, dc, degree, outcomeKey }] }`.
+  - Карточка использования: `card.type = "basic-action-card"` + `actionId`, `name`, `glyph`, `description`.
+  - i18n: `PF2E.Platform.BasicActions.*`; стили `.basic-actions*`, `.hotbar__basic-actions`, `.chat-basic-action`.
+- **acceptance_tests**: Core `packages/core/tests/basic-actions.test.js` — 8 тестов (3 категории и уникальные id, MAP только у Attack, secret-флаги, модификаторы/ранги, все пять КС, четыре степени, Nat 20/1, отсутствие DC). Server `packages/server/tests/basic-actions.test.js` — 4 теста (per-target Fortitude DC и защита от подмены dcType, fixed DC Лечения ран, blind-видимость + неизвестное действие, валидация usage-карточки).
+- **delegated_assumptions**: `Treat Wounds` передаёт выбранный fixed DC на верхнем уровне `rollData.dc`, потому что это КС проверки, а не защита цели; при пустом списке `T` бросок всё равно отправляется, а пользователь получает информационный тост. `Raise a Shield`/`Drop Prone` пишут канонические условия только при `canEditActor`; серверная матрица Ownership остаётся последним рубежом.
+- **confidence**: 98%.
+
+### Ядро
+- `packages/core/src/Core/Rules/basic-actions.js` (новый UMD/CommonJS): готовый список действий и формулы КС/степеней из постановки без переписывания.
+- `packages/core/src/index.js`: экспорт `Rules.BasicActions`.
+- `packages/core/tests/basic-actions.test.js` (новый, 8 тестов) зарегистрирован в `packages/core/tests/run-node.js`.
+
+### Клиент
+- `packages/client/src/ui/BasicActionsModal.jsx` (новый):
+  * заголовок «Действия (Имя)», вкладки Encounter/Exploration/Downtime, сетка `auto-fill 210px`;
+  * ранговая подсветка карточек (`#2a2f3a`, `#1d3b6e`, `#4a236b`, `#7a4a12`, `#9e6b14`), иконка/название/`(+mod)`;
+  * MAP `-5/-10` и Agile-переключатель `-4/-8`; fixed DC `15/20/30/40`;
+  * цели читаются из `TokenLayer.targetsByUser`, КС — через `Rules.BasicActions.getTargetDC`; модификатор — через `getActorSkillData` подготовленного актёра;
+  * действия без навыка отправляют usage-карточку, `raise-shield`/`drop-prone` дополнительно применяют условие при наличии прав.
+- `packages/client/src/ui/Hotbar.jsx`: акцентная кнопка `◆` справа от слота `0` (тултип «Макросы базовых действий»), выбор актёра из выделенного токена либо из `characterId` профиля, Toast «Выберите токен на карте».
+- `packages/client/src/ui/ChatPanel.jsx`: `BasicActionResultCard` для `rollData.type === "basic-action"` (имя цели, «КС Стойкости/Реакции/Воли/Восприятия N», бейдж степени) и `BasicActionUsageCard` для `basic-action-card`.
+- `packages/client/src/ui/i18n.js`: RU/EN `PF2E.Platform.BasicActions.*` (вкладки, кнопка Хотбара, MAP/Agile, fixed DC, названия КС, подсказки).
+- `packages/client/src/ui/styles.css`: стили кнопки Хотбара, широкого BAM-окна, ранговых карточек, MAP/fixed-DC кнопок и чат-блока.
+
+### Сервер
+- `packages/server/src/room/encounter-session.js`:
+  * `normalizeBasicActionRollRequest` валидирует `actionId` по `Rules.BasicActions`, делает `dcType` авторитетным и ограничивает DC/цели;
+  * `buildBasicActionRollData` использует единственный серверный d20 и `resolveBasicActionCheck` для каждой цели + fixed DC;
+  * `addChatMessage` пропускает save → basic-action → attack, поэтому существующие карточки не затронуты;
+  * `CHAT_CARD_TYPES` расширен `basic-action-card`, добавлены `actionId`/`glyph`.
+- `packages/server/package.json`: регистрация `tests/basic-actions.test.js`.
+- `packages/server/tests/basic-actions.test.js` (новый, 4 теста).
+
+### Тесты и проверка
+- Core: `npm run test:core` — **697/697** (48 suites).
+- Server: `npm run test --workspace=@pf2e/server` — **133/133**.
+- Client: `npm run test --workspace=@pf2e/client` — **159/159**.
+- Client build: `npm run build --workspace=@pf2e/client` — успешно, **861 модуль**.
+
+### Изменённые файлы
+- `packages/core/src/Core/Rules/basic-actions.js` (новый)
+- `packages/core/src/index.js`
+- `packages/core/tests/basic-actions.test.js` (новый)
+- `packages/core/tests/run-node.js`
+- `packages/client/src/ui/BasicActionsModal.jsx` (новый)
+- `packages/client/src/ui/Hotbar.jsx`
+- `packages/client/src/ui/ChatPanel.jsx`
+- `packages/client/src/ui/i18n.js`
+- `packages/client/src/ui/styles.css`
+- `packages/server/src/room/encounter-session.js`
+- `packages/server/tests/basic-actions.test.js` (новый)
+- `packages/server/package.json`
+- `docs/HANDOFF.md`
+- `docs/ROADMAP.md`
+
+---
+
+## Phase 10.2 — Недостающие Rule Elements (GrantItem, IWR, Sense, BaseSpeed, динамический ChoiceSet)
+
+### Feature Readiness
+- **goal**: черты, классовые способности и родословные автоматически выдают вложенные предметы (`GrantItem`), добавляют Resistance/Weakness/Immunity, чувства (Darkvision / Low-Light Vision) и скорости (Fleet, полёт, плавание) без ручного ввода; динамический `ChoiceSet` с `config` открывает полный список навыков/типов урона/оружия/языков.
+- **pf2e_remaster_rule**: IWR одного типа не складывается — для Resistance/Weakness берётся наибольшее значение, Immunity блокирует тип целиком; `Sense` даёт precise/imprecise чувство с дальностью; `BaseSpeed` задаёт базовую скорость, `FlatModifier` с `selector: "land-speed" | "speed" | "all-speeds"` подчиняется каноническому типовому стеку (лучший circumstance/status/item бонус, худший штраф, untyped складывается); `GrantItem` создаёт вложенный документ с провенансом `flags.pf2e.grantedBy`.
+- **behavior_and_boundaries**: реализованы готовый модуль `Rules.RuleElementsAdvanced`, слияние IWR/чувств/скоростей в `prepareActorSystem`, отображение производных скоростей на вкладке «Основа», автопоиск и выдача `GrantItem` в листе персонажа, каскадное удаление выданных предметов при удалении родителя. Вне рамок: произвольные формулы `rules[]`, кроме поддерживаемых `resolveValueFormula`; сетевая синхронизация выдачи как отдельного WS-события (используется существующий `room:update-actor`); автоматическая выдача при ручном создании черты без компендиумного документа.
+- **data_contracts**:
+  - `Rules.RuleElementsAdvanced` → `{ DYNAMIC_CONFIGS, resolveValueFormula, resolveDynamicChoices, extractGrantItems, collectRuleIWR, collectRuleSenses, collectRuleSpeeds }`.
+  - `system.attributes.immunities / weaknesses / resistances` — ручные записи сохраняются, rule-derived получают `source: "rule"` и пересобираются при каждой подготовке.
+  - `system.perception.senses` — ручные записи + `{ type, range, acuity, source: "rule" }`, читаются `Rules.TokenVision.extractActorSenses` (8.1) и блоком чувств листа.
+  - `system.derived.speeds` — `{ [key]: { value, base, delta } }`; `system.derived.speedModifiers` и `system.derived.landSpeedDelta` — аудит стека. `system.speeds` остаётся ручной базой.
+  - `flags.pf2e.grantedBy` — id родительского item; `flags.pf2e.sourceUuid` — исходный UUID `GrantItem`.
+- **acceptance_tests**: Core `packages/core/tests/rule-elements-advanced.test.js` — 5 тестов (динамические `skills`/`damageTypes`, GrantItem с предикатом, формула `max(1, floor(@actor.level/2))` + не-стакание Resistance + идемпотентность, Darkvision через `TokenVision.extractActorSenses`, Fleet/BaseSpeed/типовой стек скоростей + идемпотентность). Регистрация в `run-node.js`.
+- **delegated_assumptions**: для ABC-документов родительский id синтетический (`abc-<slot>-<documentId>`), потому что сам класс/родословная не всегда хранится как `actor.items`; при повторном выборе слота его прежние гранты удаляются. Отсутствующий в компендиуме `GrantItem` не блокирует добавление родителя.
+- **confidence**: 98%.
+
+### Ядро
+- `packages/core/src/Core/Rules/rule-elements-advanced.js` (новый UMD/CommonJS): готовые `DYNAMIC_CONFIGS`, `resolveValueFormula`, `resolveDynamicChoices`, `extractGrantItems`, `collectRuleIWR`, `collectRuleSenses`, `collectRuleSpeeds` без переписывания формул из постановки.
+- `packages/core/src/index.js`: экспорт `Rules.RuleElementsAdvanced`.
+- `packages/core/src/Core/Rules/rule-elements-ext.js`: `extractChoiceSets()` использует `resolveDynamicChoices(rule.choices)`, поэтому `choices: { config: "skills" | "damageTypes" | "weapons" | "languages" }` сразу раскрывается в полный список; добавлен локальный fallback для старой браузерной страницы тестов.
+- `packages/core/src/actor/prepare-data.js`:
+  * `applyRuleIWR()` сливает rule-derived IWR с ручными записями (фильтр `source === "rule"`, лучшее значение одного типа, без дублей при повторной подготовке);
+  * `applyRuleSenses()` пересобирает `system.perception.senses`;
+  * `applyRuleSpeeds()` пишет эффективные скорости в `system.derived.speeds` и аудит в `derived.speedModifiers` / `derived.landSpeedDelta`, не мутируя ручной `system.speeds`;
+  * подготовка использует общий `rulePredicatesPass`, поэтому `class:<slug>` и ChoiceSet-предикаты работают и для новых rule elements.
+- `packages/core/tests/rule-elements-advanced.test.js` (новый, 5 тестов) + регистрация в `packages/core/tests/run-node.js`.
+
+### Клиент
+- `packages/client/src/ui/windows/character/character-data.js`: экспорт `extractGrantItems`, `rulePredicatesPass`; новые `cascadeRemoveGrantedItems(items, parentId)` и `createGrantedActorItem(document, grant, parentId, existingItems)` с уникальным id и флагами провенанса.
+- `packages/client/src/ui/windows/CharacterSheet.jsx`:
+  * `resolveGrantedItems()` ищет `GrantItem` через `GET /api/compendiums/<category>?search=<slug>&limit=5&lang=<lang>`, догружает полный документ и добавляет его в `actor.items` с `flags.pf2e.grantedBy`;
+  * `addCompendiumFeat()` и `applyCompendiumSelection()` (ancestry/heritage/background/class) вызывают выдачу; повторная выдача дедуплицируется, при смене слота старые гранты удаляются;
+  * level-up повторно прогоняет гранты класса;
+  * `sensesFromSystem()` показывает чувства из `system.perception.senses` и `system.traits.senses`.
+- `packages/client/src/ui/windows/character/CharacterTabs.jsx`: удаление черты/предмета использует `cascadeRemoveGrantedItems` (удаляет всё с `grantedBy === parentItem.id`); вкладка «Основа» читает эффективную скорость из `system.derived.speeds` с откатом на `system.speeds`.
+
+### Тесты и проверка
+- Core: `npm run test:core` — **702/702** (49 suites).
+- Server: `npm run test --workspace=@pf2e/server` — **133/133**.
+- Client: `npm run test --workspace=@pf2e/client` — **159/159**.
+- Client build: `npm run build --workspace=@pf2e/client` — успешно, **864 модуля**.
+
+### Изменённые файлы
+- `packages/core/src/Core/Rules/rule-elements-advanced.js` (новый)
+- `packages/core/src/Core/Rules/rule-elements-ext.js`
+- `packages/core/src/actor/prepare-data.js`
+- `packages/core/src/index.js`
+- `packages/core/tests/rule-elements-advanced.test.js` (новый)
+- `packages/core/tests/run-node.js`
+- `packages/client/src/ui/windows/CharacterSheet.jsx`
+- `packages/client/src/ui/windows/character/character-data.js`
+- `packages/client/src/ui/windows/character/CharacterTabs.jsx`
+- `docs/HANDOFF.md`
+- `docs/ROADMAP.md`
+
+---
+
+## Phase 10.3 — Цикл конца хода, Persistent Damage, `AdjustDegreeOfSuccess` и `RollTwice`
+
+### Feature Readiness
+- **goal**: автоматически завершать ход уходящего бойца по PF2e Remastered: снижать *Испуг (Frightened)* на 1 и тикать *Продолжительный урон (Persistent Damage)* с IWR и Flat Check DC 15; применять классовые `AdjustDegreeOfSuccess` (Evasion / Juggernaut / Resolve) к спасброскам; поддержать Fortune / Misfortune через `/r 2d20kh` и `/r 2d20kl`.
+- **pf2e_remaster_rule**:
+  * Frightened уменьшается на 1 в конце каждого хода существа и удаляется при 0.
+  * Persistent Damage в конце хода наносит урон своего типа, проходит через `calculateDamageWithIWR`, затем Flat Check DC 15; при успехе состояние снимается. Иммунитет к типу обнуляет урон и автоматически снимает состояние.
+  * `AdjustDegreeOfSuccess` меняет степень успеха спасброска (`criticalFailure..criticalSuccess`) по правилам предмета цели; после корректировки пересчитываются `outcomeKey`, множитель Basic Save (`2 / 1 / 0.5 / 0`) и урон.
+  * Fortune и Misfortune полностью отменяют друг друга: бросается один обычный `1d20`. Несколько Fortune не стакаются, несколько Misfortune — тоже.
+- **behavior_and_boundaries**: эффекты конца хода применяются строго к активному бойцу, чей ход завершается в `nextTurn()`, до переключения указателя. Урон вычитается из `system.attributes.hp` связанного directory-актёра, падение в 0 HP синхронизирует Dying / Unconscious / Dead через `DyingAndRecovery.evaluateHpTransition` и `PrepareData.synchronizeDyingConditions`. Вне рамок: автоматическое снятие Frightened от магических эффектов, лечение/регенерация persistent-урона, отдельные affliction-тики в этом цикле (они уже живут в core `Combatant.endTurn`).
+- **data_contracts**:
+  - `Rules.EndOfTurnAndRolls` → `{ parsePersistentSpec, extractPersistentDamage, resolveEndOfTurnEffects, collectDegreeAdjustments, applyDegreeAdjustments, resolveRollTwiceMode, collectRollTwiceMode }`.
+  - `message.dice`: `{ formula, count, sides, modifier, rolls: number[], keep: "higher"|"lower"|null, keptIndex: number|null, total }`.
+  - `message.rollData` для атаки / basic action использует `d20 = dice.rolls[keptIndex]` и уже посчитанный `dice.total`.
+  - Save target: `{ degreeAdjusted: true, adjustReasons: string[] }` добавляются только при фактической корректировке.
+  - `card.type = "end-of-turn"` + `card.endOfTurn = { name, actorId, frightened, persistent[], totalDamage }`, где persistent-тик содержит формулу, тип, урон до/после IWR, immunity/weakness/resistance, DC, `flatRoll`, `recovered`.
+- **acceptance_tests**: Core `packages/core/tests/end-of-turn-and-rolls.test.js` — 8 тестов (Frightened 2→1→снятие, resistance 2 + провал DC 15, успех DC 15, иммунитет, Evasion success→crit с неизменным failure, `saving-throw` + predicate, Fortune/Misfortune/взаимопогашение, сбор RollTwice из предметов цели). Server `packages/server/tests/end-of-turn-and-rolls.test.js` — 6 тестов (`2d20kh` для атаки, `2d20kl` для basic action, тик уходящего бойца с уроном 18 HP, иммунитет + снятие Frightened/Persistent, scope leaving vs incoming, Evasion на Basic Save).
+- **delegated_assumptions**: Flat Check и броски урона используют серверный `Math.random`; тесты временно фиксируют его. Для persistent-состояния строка `"1d6 fire"` хранится и в `formula`, и в `value2`, чтобы переживать клиентскую подготовку листа.
+- **confidence**: 98%.
+
+### Ядро
+- `packages/core/src/Core/Rules/end-of-turn-and-rolls.js` (новый UMD/CommonJS): готовый модуль из постановки без переписывания формул — парсер `"1d6 fire dc 10"`, извлечение persistent-состояний, цикл конца хода, AdjustDegreeOfSuccess и RollTwice cancellation.
+- `packages/core/src/index.js`: экспорт `Rules.EndOfTurnAndRolls`.
+- `packages/core/tests/end-of-turn-and-rolls.test.js` (новый, 8 тестов) + регистрация в `packages/core/tests/run-node.js`.
+
+### Сервер
+- `packages/server/src/room/encounter-session.js`:
+  * `parseDiceCommand()` понимает `2d20kh` / `2d20kl` с модификатором, сохраняет оба d20, `keep`, `keptIndex` и `total` по оставленному кубику; `keptD20()` отдаёт нужный d20 атаке и basic action.
+  * `nextTurn()` до переключения вызывает `_triggerEndOfTurnEffects()` для уходящего активного комбатанта: обновляет `actor.system.conditions`, вычитает persistent-урон после IWR, синхронизирует Dying/Unconscious, шлёт `room:directories-update` и `room:update-actor`, сохраняет сессию и публикует системную карточку `end-of-turn`.
+  * `buildSaveRollData(request, session)` ищет актёра цели в `directories.actors`, применяет `collectDegreeAdjustments` / `applyDegreeAdjustments`, пересчитывает `outcomeKey`, multiplier и `scaledDamage`, добавляет `degreeAdjusted` и `adjustReasons`.
+  * `normalizeChatCard()` принимает `end-of-turn` и санитизирует `card.endOfTurn` (Frightened + persistent-тики + totalDamage).
+- `packages/server/src/index.js`: `room:next-turn` рассылает обновление чата при наличии `result.endOfTurn`.
+- `packages/server/package.json`: подключён `tests/end-of-turn-and-rolls.test.js`.
+
+### Клиент
+- `packages/client/src/ui/ChatPanel.jsx`:
+  * `DiceResult` показывает оба d20 для `keep`: оставленный — жирным, отброшенный — зачёркнутым; бейдж «Удача (kh)» / «Неудача (kl)».
+  * `EndOfTurnCard` рисует снижение/снятие Frightened и каждый persistent-тик с уроном после IWR, Flat Check DC 15 и статусом «Снято» / «Продолжается» (либо «Иммунитет»).
+  * `SaveResultCard` выводит бейдж `↑ Evasion` / `↑ Resolve` при `degreeAdjusted === true`.
+- `packages/client/src/ui/overlays/TokenHUD.jsx`: при включении `persistent-damage` открывается `promptText()` с подсказкой «Формула и тип урона (например: 1d6 fire)», дефолтом `1d6 bleed`; введённая строка сохраняется в `formula` и `value2`; тултип состояния показывает формулу.
+- `packages/client/src/ui/i18n.js`: RU/EN строки `Chat.Dice.*`, `EndOfTurn.*`, `Chat.Save.DegreeAdjusted*`, `Token.PersistentPrompt*`.
+- `packages/client/src/ui/styles.css`: бейджи Fortune/Misfortune, kept/dropped d20, `chat-card--end-of-turn`, тики persistent-урона, бейдж корректировки степени.
+
+### Тесты и проверка
+- Core: `npm run test:core` — **710/710** (50 suites).
+- Server: `npm run test --workspace=@pf2e/server` — **139/139**.
+- Client: `npm run test --workspace=@pf2e/client` — **159/159**.
+- Client build: `npm run build --workspace=@pf2e/client` — успешно, **864 модуля**.
+
+### Изменённые файлы
+- `packages/core/src/Core/Rules/end-of-turn-and-rolls.js` (новый)
+- `packages/core/src/index.js`
+- `packages/core/tests/end-of-turn-and-rolls.test.js` (новый)
+- `packages/core/tests/run-node.js`
+- `packages/server/src/room/encounter-session.js`
+- `packages/server/src/index.js`
+- `packages/server/tests/end-of-turn-and-rolls.test.js` (новый)
+- `packages/server/package.json`
+- `packages/client/src/ui/ChatPanel.jsx`
+- `packages/client/src/ui/overlays/TokenHUD.jsx`
+- `packages/client/src/ui/i18n.js`
+- `packages/client/src/ui/styles.css`
+- `docs/HANDOFF.md`
+- `docs/ROADMAP.md`
+
+## Phase 10.4 — Очки Героя, Героическое восстановление, Refocus и Ночной отдых
+
+### Feature Readiness
+- **goal**: дать владельцу персонажа и GM полный цикл ресурсов отдыха по Player Core: трекер Очков Героя, переброс за Очко Героя (Fortune), Героическое восстановление без роста Ранения, Фокусировку и Ночной отдых с восстановлением HP, ячеек заклинаний, фокуса и снятием состояний.
+- **pf2e_remaster_rule**:
+  * У персонажа максимум 3 Очка Героя; новый персонаж начинает с 1. Переброс стоит 1 Очко Героя и является эффектом Fortune: его нельзя применять к тайным проверкам и к проверкам, уже получившим Fortune (`dice.keep === "higher"`).
+  * Героическое восстановление тратит все оставшиеся Очки Героя (минимум 1), снимает Dying полностью, оставляет 0 HP и не увеличивает Wounded.
+  * Refocus восстанавливает 1 Focus Point до `focus.max`.
+  * Rest for the Night: `HP += max(1, Con mod) × max(1, level)` с потолком `maxHp`; временные HP сбрасываются; все ячейки заклинаний и пул фокуса восстанавливаются; Fatigued и Wounded снимаются; Doomed и Drained снижаются на 1 и удаляются при 0.
+- **behavior_and_boundaries**: все операции адресованы только `actorType === "character"` и проходят проверку `canEditActor` (владелец или GM); изменения уходят одним `room:update-actor`. Переброс в чате доступен для актёра-автора сообщения либо для персонажа из профиля пользователя. Вне рамок: автоматическое списание Очков Героя при смерти/повышении уровня, массовый отдых всей партии и лечение от болезней/проклятий сверх перечисленных состояний.
+- **data_contracts**:
+  - `system.resources.heroPoints = { value, max: 3 }` в `normalizeCharacterSystem()`; отсутствующее значение нормализуется в 1.
+  - `Rules.HeroPointsAndRest` → `{ HERO_POINTS_MAX, getHeroPoints, spendHeroPointForReroll, spendAllHeroPointsToStabilize, applyRefocus, applyRestForTheNight }`.
+  - `applyRestForTheNight(actor, items)` → `{ hpHealed, healFormulaAmount, prevHp, newHp, maxHp, focusRestored, slotsRestored, removedConditions, reducedConditions, nextSystem, nextItems }`.
+  - Чат: `message.heroPoint === true` помечает переброс и блокирует повторный переброс; `message.rollData.request` хранит нормализованный запрос атаки/базового действия для повторного расчёта степеней успеха.
+- **acceptance_tests**: `packages/core/tests/hero-points-and-rest.test.js` — 12 тестов: дефолт 1/3 и клампинг 0..3, списание 1 и отказ при 0, Героическое восстановление за 2 и 3 очка (Dying снят, Wounded не вырос), отказ вне Dying и без очков, Refocus +1/полный пул/нет пула, лечение `Con +3 × 4 = 12` с потолком, минимум `1 × level` при отрицательном Con, сброс temp HP, восстановление спонтанных и подготовленных ячеек и фокуса, снятие Fatigued/Wounded и снижение Doomed 2→1 / удаление Drained 1. Server: +2 теста в `tests/targets.test.js` и `tests/basic-actions.test.js` проверяют `heroPoint`-маркер и повторный расчёт атаки/базового действия из `rollData.request`.
+- **delegated_assumptions**: d20 переброса генерируется существующим серверным `/r`-парсером; сообщение-переброс не дублирует карточку урона и не пересчитывает сохранённый результат, а заново бросает ту же формулу.
+- **confidence**: 98%.
+
+### Ядро
+- `packages/core/src/Core/Rules/hero-points-and-rest.js` (новый UMD/CommonJS): готовый модуль из постановки без переписывания формул.
+- `packages/core/src/index.js`: экспорт `Rules.HeroPointsAndRest`.
+- `packages/core/src/actor/prepare-data.js`: `resources.heroPoints` в дефолтах и `normalizeCharacterSystem()` (значение 0..3, максимум всегда 3, отсутствующее значение = 1).
+- `packages/core/tests/hero-points-and-rest.test.js` (новый, 12 тестов) + регистрация в `packages/core/tests/run-node.js`.
+
+### Сервер
+- `packages/server/src/index.js`: `room:chat-message` передаёт `heroPoint` в сессию.
+- `packages/server/src/room/encounter-session.js`:
+  * `addChatMessage()` сохраняет `heroPoint: true` для переброса, чтобы Fortune-эффект нельзя было применить повторно; маркер переживает фильтрацию видимости и сохранение на диск.
+  * `buildAttackRollData()` и `buildBasicActionRollData()` добавляют `rollData.request` — нормализованный запрос с атакующим/целями/КС, пригодный для повторного броска за Очко Героя. Цели атаки разворачиваются обратно в плоский wire-снимок (`id`, `ac`, `conditions`), чтобы сервер пересчитал те же КС.
+
+### Клиент
+- `packages/client/src/ui/windows/CharacterSheet.jsx`:
+  * Трекер из трёх звёзд ✦ в шапке: ЛКМ +1, ПКМ -1, клампинг 0..3, сохранение через `room:update-actor`.
+  * «🧘 Фокусировка» — `Rules.HeroPointsAndRest.applyRefocus`, сообщение в чат и тост при полном пуле/отсутствии пула.
+  * «🏕️ Ночной отдых» — внутриигровой `ConfirmModal` (`confirmAction`), `applyRestForTheNight(system, items)`, синхронизация `attributes.doomed` после снижения стадии, `commitActorState(nextSystem, nextItems)` и карточка-отчёт в чате.
+  * «✦ Героическое восстановление» в панели смерти: `spendAllHeroPointsToStabilize`, `synchronizeDyingConditions(..., { dying: 0 })`, без изменения Wounded и HP.
+- `packages/client/src/ui/ChatPanel.jsx`:
+  * `heroPointRerollContext(message)` проверяет d20 (`count === 1`), `visibility !== "blind"`, `dice.keep !== "higher"`, отсутствие `message.heroPoint`, права `canEditActor` и наличие Очков Героя.
+  * `performHeroPointReroll()` списывает 1 Очко Героя, сохраняет его и отправляет `/r <formula>` с префиксом `[Очко Героя]`; при наличии `rollData.request` передаёт метаданные атаки/базового действия для повторного расчёта.
+- `packages/client/src/net/network-client.js`: `sendChatMessage()` пробрасывает маркер `heroPoint` в `room:chat-message`.
+- `packages/client/src/ui/i18n.js`: RU/EN строки `PF2E.Platform.HeroPoints.*` (трекер, Refocus, Rest, отчёт об отдыхе, Героическое восстановление, переброс).
+- `packages/client/src/ui/styles.css`: трекер Очков Героя, компактные кнопки в шапке, акцент Героического восстановления и кнопка переброса в чате.
+
+### Тесты и проверка
+- Core: `npm run test:core` — **722/722** (51 suite).
+- Server: `npm run test --workspace=@pf2e/server` — **141/141**.
+- Client: `npm run test --workspace=@pf2e/client` — **159/159**.
+- Client build: `npm run build --workspace=@pf2e/client` — успешно, **867 модулей**.
+- Общее количество тестов: **1022**.
+
+### Изменённые файлы
+- `packages/core/src/Core/Rules/hero-points-and-rest.js` (новый)
+- `packages/core/src/index.js`
+- `packages/core/src/actor/prepare-data.js`
+- `packages/core/tests/hero-points-and-rest.test.js` (новый)
+- `packages/core/tests/run-node.js`
+- `packages/server/src/index.js`
+- `packages/server/src/room/encounter-session.js`
+- `packages/client/src/ui/windows/CharacterSheet.jsx`
+- `packages/client/src/ui/ChatPanel.jsx`
+- `packages/client/src/net/network-client.js`
+- `packages/client/src/ui/i18n.js`
+- `packages/client/src/ui/styles.css`
+- `docs/HANDOFF.md`
+- `docs/ROADMAP.md`
+
+
+
+## Исправление: создание сущностей в директориях правого сайдбара (21.11.2026)
+
+### Feature Readiness
+- **goal**: кнопка «Создать» в панелях «Сцены», «Актёры», «Предметы», «Журналы» действительно создаёт запись, обновляет дерево у всех клиентов и показывает Toast при ошибке или отсутствии WebSocket.
+- **pf2e_remaster_rule**: правило PF2e не затронуто — это инфраструктурный дефект синхронизации UI; контракт `room:directories-update` остаётся полным снапшотом дерева после каждой мутации.
+- **behavior_and_boundaries**: исправлены аура-слой, изоляция подписчиков `NetworkClient`, подтверждения создания по `requestId`, Toast/лог ошибок. Не менялись правила, права владения и формат хранимых директорий.
+- **data_contracts**: новые WS-ответы `room:directory-created` (`{ kind, entry }`) и `room:folder-created` (`{ folder }`), оба с `requestId`; `error`-ответ несёт тот же `requestId`, поэтому клиентский `send()` реджектит ожидающий промис.
+- **acceptance_tests**: `packages/server/tests/directories.test.js` — создание всех 4 типов + папки по WS, проверка ack и `error` на неизвестный kind; `packages/client/tests/network-client.test.js` — 8 тестов (изоляция слушателей, маппинг событий, ack, обрыв сокета).
+- **delegated_assumptions**: нет.
+- **confidence**: 98%.
+
+### Корневая причина
+1. `packages/client/src/canvas/token-layer.js`: `auraLayer` создавался как `new Container()`, а `_paintAuras()` вызывает `clear()/circle()/fill()/stroke()` — бросался `TypeError: e.clear is not a function` при каждом `refreshAuras()` (в `sync()`, `syncActorTokens()`, drop токена).
+2. `packages/client/src/net/network-client.js`: `emit()` вызывал слушателей без `try/catch`. `main.js` подписывается на `joined` / `session:snapshot` / `room:directories-update` **раньше**, чем монтируется `StoreProvider`; исключение в canvas-слушателе обрывало цикл, и React-стор **никогда не получал** `directories` → панели показывали «пока нет» и счётчик 0, хотя сервер записи создавал. Ошибка уходила только в консоль, без Toast.
+3. `createDirectoryEntry`/`createFolder` отправлялись с `{ expectReply: false }`: серверный `error` игнорировался, а обрыв соединения не реджектил промис.
+
+### Исправления
+- `packages/client/src/canvas/token-layer.js`: `auraLayer = new Graphics()` (слой рисуется тем же объектом).
+- `packages/client/src/net/network-client.js`:
+  * `emit()` изолирует каждого слушателя (`_reportListenerError`), публикует событие `error` и пишет `console.error`, но не прерывает остальных подписчиков; рекурсия по `error` исключена.
+  * `_rejectPending()` + вызов на `close`: запросы больше не висят вечно, `catch` в UI получает сообщение.
+  * `createDirectoryEntry()`/`createFolder()` ждут ack сервера (по умолчанию `expectReply: true`).
+- `packages/server/src/index.js`: `room:create-scene|actor|item|journal` отвечают `room:directory-created`, `room:create-folder` — `room:folder-created`, эхом `requestId`; исключения уходят в `error` с тем же `requestId`.
+- `packages/client/src/ui/sidebar/DirectoryPanel.jsx`: `requireClient()` проверяет `networkClient.connected === false`; `reportDirectoryError()` показывает сообщение в панели, Toast (`kind: "error"`) и `console.error`. Используется для создания записи/папки, импорта бестиария и дублирования сцены/актёра.
+- `packages/client/src/ui/i18n.js`: ключ `PF2E.Platform.Directory.ErrorCopyScene` (RU/EN).
+
+### Проверка в браузере
+- Сервер на `:3001` с копией `session.json`: вход GM, затем создание через UI — актёр (12→13), сцена (3→4), предмет (1→2), журнал (2→3); записи сразу появляются в дереве, консоль без ошибок.
+- При `networkClient.connected = false` кнопка «Создать» показывает `.pf2e-toast--error` «Нет соединения с сервером.» и тот же текст в панели.
+
+### Тесты и проверка
+- Server: `npm run test --workspace=@pf2e/server` — все suite зелёные, `directories.test.js` 2/2.
+- Client: `npm run test --workspace=@pf2e/client` — **167/167** (+8 `network-client.test.js`).
+- Client build: `npm run build --workspace=@pf2e/client` — успешно, **867 модулей**.
+
+### Изменённые файлы
+- `packages/client/src/canvas/token-layer.js`
+- `packages/client/src/net/network-client.js`
+- `packages/client/src/ui/sidebar/DirectoryPanel.jsx`
+- `packages/client/src/ui/i18n.js`
+- `packages/client/tests/network-client.test.js` (новый)
+- `packages/client/package.json`
+- `packages/server/src/index.js`
+- `packages/server/tests/directories.test.js`
+- `docs/HANDOFF.md`
+- `docs/ROADMAP.md`
+
+---
+
+# Шаг 11.1 — Глубокий RU-компендиум, признаки и превью Бестиария
+
+## Результат
+
+- `build-compendiums.js` оставляет `@Check`, `@Damage`, `@UUID` и `@Template`
+  в описаниях как интерактивную разметку; прочие нерендеримые Foundry-макросы
+  по-прежнему очищаются.
+- Babele-перевод монстров и опасностей включает встроенные `items[]` по
+  имени/ID, общий глоссарий способностей и предметов, а также заметки,
+  описания, поля защиты/скорости и Hazard `disable`/`routine`/`reset`.
+- Сборщик теперь выдаёт категории `effects` и `monsters` с типами `npc` и
+  `hazard`. Каталог effects доступен в браузере и в папке «Инструменты мастера»;
+  список Бестиария показывает опасности, если UI-запрос не задаёт `type=npc`.
+- Добавлена `translateTrait(slug, fallback)`: перевод через группы ключей
+  `PF2E.Trait*`, `WeaponTrait*`, `ActionTrait*`, `ArmorTrait*` и
+  `CreatureTrait*`, включая параметрические признаки оружия.
+- Клик по существу/опасности открывает полный `NpcSheet` в режиме `previewOnly`:
+  поля только для чтения, способности развёрнуты, инициатива скрыта; кнопка
+  «+ В Актёры» создаёт запись через `room:create-actor` и показывает Toast.
+
+## Контракты и файлы
+
+- Полные документы сохраняют `system.details`, `items[]` и исходные поля;
+  EN/RU индексы `effects` и `monsters` подхватываются общим `CatalogService`.
+- Четыре generated-файла `effects.{en,ru}.json` и
+  `effects.{en,ru}.index.json` исключены из общего ignore-правила
+  компендиумов и входят в собранный результат.
+- `NpcSheet({ actor, previewOnly, onImportToActors, onClose })` принимает полный
+  документ напрямую; обычный лист актёра через `actorId` не изменён.
+- Дополнены `CompendiumBrowser.jsx`, `LibraryPanel.jsx`, `NpcSheet.jsx`,
+  `CharacterTabs.jsx`, `ItemSheetModal.jsx` и `i18n.js`.
+- Регрессии сборщика проверяют сохранение интерактивных тегов, перевод
+  вложенных предметов/заметок и фильтрацию опасностей; клиентский i18n-тест
+  проверяет `humanoid`, `two-hand-d10`, `range-increment-30`, `deadly-d8` в RU/EN.
+
+## Сборка и проверка
+
+- `npm run build:data` — успешно: 20 984 документа; monsters — 1 756
+  документов (1 702 NPC + 54 hazard), 10 782 перевода вложенных документов;
+  effects — 2 224 документа. Проверен фактический RU-перевод заметок/вложенных
+  предметов NPC и полей hazard; теги `@Check`/`@UUID` сохранены.
+- `npm run test:core` — **722/722**.
+- `npm run test --workspace=@pf2e/server` — **144 теста**, все успешны.
+- `npm run test --workspace=@pf2e/client` — **168/168**.
+- `npm run build --workspace=@pf2e/client` — успешно, **867 модулей**.
+
+---
+
+# Шаг 11.2 — Интерактивный @Template, Drag-and-Drop Эффектов и отсчёт длительности
+
+## 0. Feature Readiness
+
+- **goal**: превратить Foundry-тег `@Template[...]` в кликабельный чип, который
+  немедленно включает инструмент шаблона; перетаскивать документы
+  `type: "effect"` из вкладки «Эффекты» на лист персонажа и на токен холста; и
+  автоматически тикать длительность этих эффектов на границах хода в Combat
+  Tracker с автоудалением истёкших.
+- **pf2e_remaster_rule**: эффект привязывается к актёру в `actor.items[]`, его
+  `rules[]` подхватывает существующий `prepareActorData`. `expiry: "turn-start"`
+  уменьшает счётчик в начале хода, `turn-end` — в конце; `unlimited`/`encounter`
+  не тикают; `minutes` конвертируется как `value * 10` раундов. Шаблон использует
+  существующий `TemplateLayer` (5-10-5, block-any для Line of Effect).
+- **behavior_and_boundaries**: реализованы готовый core-модуль `Rules.EffectDuration`,
+  парсер/чип `@Template`, Drop на лист (`CharacterSheet`/`NpcSheet`) и на токен
+  холста, отсчёт в `EncounterSession.nextTurn()`, карточка `effect-expired`,
+  бейдж раундов в HUD/вкладке и ПКМ-снятие. Вне рамок: ручное продление/снятие
+  длительности из листа (кроме снятия), sustained-каст и отдельная таблица
+  длительностей вне `actor.items`.
+- **data_contracts**: `actor.items[]` с `{ id, name, type: "effect", img, level,
+  slug, traits, description, remainingRounds, system: { duration, rules[] } }`;
+  WS `room:update-actor` + `room:directories-update`; чат-карточка
+  `effect-expired` (`name`, `effectName`); DOM-событие `pf2e:activate-template`.
+- **acceptance_tests**: `packages/core/tests/effect-duration.test.js` (8),
+  `packages/client/tests/text-enricher.test.js` (+4), серверный тест в
+  `packages/server/tests/end-of-turn-and-rolls.test.js` (+1).
+- **delegated_assumptions**: нестандартная дистанция шаблона переставляется
+  повторно через `setTimeout(0)`, потому что Toolbar перевыпускает собственное
+  `pf2e:tool-change` с дефолтной дистанцией после смены React-состояния.
+- **confidence**: 97%.
+
+## 1. Ядро
+
+- `packages/core/src/Core/Rules/effect-duration.js` (новый, UMD/CommonJS): готовый
+  модуль из постановки без переписывания формул длительности.
+- `packages/core/src/index.js`: экспорт `Rules.EffectDuration`.
+- `packages/core/tests/effect-duration.test.js` (новый, 8 тестов) зарегистрирован
+  в `packages/core/tests/run-node.js`.
+
+## 2. Клиент
+
+- `packages/client/src/ui/text-enricher.js`: `ENRICHER_REGEX` расширен `Template`;
+  добавлен `parseTemplateParams` (оба формата `type:burst|distance:20` и
+  `cone|distance:15{Конус}`, `emanation`, `line`, `width:5`).
+- `packages/client/src/ui/EnrichedText.jsx`: чип `📐` для `type === "template"`,
+  `templateDisplayLabel`, `activateTemplate` (переключает `activeTool`/`activeSubTool`,
+  публикует `pf2e:activate-template`, тост «Шаблон готов…»).
+- `packages/client/src/main.js`: слушатель `pf2e:activate-template` (ставит
+  форму/дистанцию/ширину на `TemplateLayer` и `InteractionLayer`); canvas-drop
+  эффектов (`applyCompendiumEffectToToken`) с `tokenLayer.tokenAt` +
+  `actorIdForToken` + `canEditActor` и `room:update-actor`.
+- `packages/client/src/ui/windows/CharacterSheet.jsx`: `addCompendiumEffect` и
+  маршрутизация `category === "effects"` в `handleCompendiumDrop`.
+- `packages/client/src/ui/windows/NpcSheet.jsx`: `onDragOver`/`onDrop` +
+  `addCompendiumEffect` для статблока NPC.
+- `packages/client/src/ui/overlays/ActiveEffectsHUD.jsx`: карточки `type: "effect"`
+  (иконка через `resolveIconPath`, название, бейдж раундов) и ПКМ-снятие через
+  `room:update-actor`.
+- `packages/client/src/ui/windows/character/CharacterTabs.jsx`: вкладка «Эффекты»
+  показывает активные `actor.items`-эффекты с иконкой/названием/бейджем и кнопкой снятия.
+- `packages/client/src/ui/ChatPanel.jsx`: `EffectExpiredCard` для `effect-expired`.
+- `packages/client/src/ui/i18n.js`: RU/EN `PF2E.Platform.Template.*`,
+  `PF2E.Platform.Enricher.TemplateTitle`, `PF2E.Platform.Effect.*`,
+  `PF2E.Platform.Sheet.ActiveEffects`/`NoActiveEffects`.
+- `packages/client/src/ui/styles.css`: `.pf2e-inline-template`,
+  `.active-effects-hud__card--effect`, `.pf2e-effect--active`/`__rounds`,
+  `.chat-card--effect-expired`.
+
+## 3. Сервер
+
+- `packages/server/src/room/encounter-session.js`:
+  * `CHAT_CARD_TYPES` расширен `effect-expired`; `normalizeChatCard` валидирует
+    `effectName`;
+  * `_tickActorEffects(combatant, timing)` — тик `Rules.EffectDuration`, запись
+    `actor.items`, пересчёт `PrepareData.prepareActorData` для персонажей,
+    `_emitDirectoriesUpdate`/`_emitActorUpdate`/`_scheduleSave` и карточка
+    `effect-expired` на каждый истёкший эффект;
+  * `nextTurn()` вызывает `turn-end` для уходящего и `turn-start` для входящего,
+    выставляет `result.effectsTicked`.
+- `packages/server/src/index.js`: `room:next-turn` перерассылает `room:chat-update`
+  при `result.effectsTicked`.
+- `packages/server/tests/end-of-turn-and-rolls.test.js`: тест отсчёта и автоудаления.
+
+## 4. Тесты и сборка
+
+- Core: `npm run test:core` — **730/730** (52 suites; +8).
+- Server: `npm run test --workspace=@pf2e/server` — **145** тестов (+1).
+- Client: `npm run test --workspace=@pf2e/client` — **171/171** (+4).
+- Client build: `npm run build --workspace=@pf2e/client` — успешно, **870 модулей**.
+
+### Изменённые файлы
+
+- `packages/core/src/Core/Rules/effect-duration.js` (новый)
+- `packages/core/src/index.js`
+- `packages/core/tests/effect-duration.test.js` (новый)
+- `packages/core/tests/run-node.js`
+- `packages/client/src/ui/text-enricher.js`
+- `packages/client/src/ui/EnrichedText.jsx`
+- `packages/client/src/main.js`
+- `packages/client/src/ui/windows/CharacterSheet.jsx`
+- `packages/client/src/ui/windows/NpcSheet.jsx`
+- `packages/client/src/ui/overlays/ActiveEffectsHUD.jsx`
+- `packages/client/src/ui/windows/character/CharacterTabs.jsx`
+- `packages/client/src/ui/ChatPanel.jsx`
+- `packages/client/src/ui/i18n.js`
+- `packages/client/src/ui/styles.css`
+- `packages/client/tests/text-enricher.test.js`
+- `packages/server/src/room/encounter-session.js`
+- `packages/server/src/index.js`
+- `packages/server/tests/end-of-turn-and-rolls.test.js`
+- `docs/HANDOFF.md`
+- `docs/ROADMAP.md`
+
+---
+
+# Шаг 11.3 — FlatModifier урона и ХП, ItemAlteration / DamageAlteration и двуручный хват
+
+## 0. Feature Readiness
+
+- **goal**: производные удары актёра должны учитывать плоские бонусы урона
+  (*Rage*, *Weapon Specialization*), бонус к максимуму ХП (*Toughness*), альтерации
+  куба/типа/признаков (*Powerful Fist*, *Deadly Simplicity*, огненное оружие) и
+  автоматически переключать куб `two-hand-dX` при хвате двумя руками.
+- **pf2e_remaster_rule**: куб одного оружия/удара повышается не более чем на один
+  шаг по шкале `d4 → d6 → d8 → d10 → d12` (максимум `d12`); `two-hand-dX`
+  заменяет базовый куб до руны Striking (`1d8 + two-hand-d12 + Striking = 2d12`);
+  `FlatModifier` урона не стакается по типам (лучший бонус / худший штраф одного
+  типа, `untyped` складывается между источниками); `FlatModifier` с `selector: "hp"`
+  добавляется к максимуму ХП и пересчитывается с нуля на каждой подготовке.
+- **behavior_and_boundaries**: реализованы готовый core-модуль
+  `Rules.DamageAndAlterations`, интеграция в `weaponStrike()`, `prepareStrikes()`,
+  `maxHpBreakdown()` и `prepareActorSystem()`. Все расчёты идут на стороне
+  владельца удара/персонажа в `prepareActorSystem()` и не мутируют цель.
+  Вне рамок: критические эффекты `deadly` / `fatal`, автоматическое снятие
+  `magical` с уже сохранённого авторского удара при удалении эффекта (снапшот
+  `ruleEngine` восстанавливает исходные куб/бонус/тип/признаки при следующей
+  подготовке).
+- **data_contracts**: `strike.weaponCategory`, `strike.twoHandApplied`,
+  `strike.ruleDamageBonus`, `strike.ruleDamageModifiers`, `strike.ruleEngine`
+  (`baseDamage`, `alteredBaseDamage`, `baseDamageBonus`, `damageBonus`,
+  `baseTraits`, `alteredTraits`, `baseDamageType`, `alteredDamageType`);
+  `system.derived.hp.ruleBonus`; `system.attributes.hp.max`.
+- **acceptance_tests**: `packages/core/tests/damage-and-alterations.test.js` (12),
+  обновлённое ожидание `two-hand-d10` в `packages/server/tests/actor-pipeline.test.js`.
+- **delegated_assumptions**: предикаты `ItemAlteration` оцениваются через общий
+  `rulePredicatesPass` на исходном предмете; фильтрация по цели удара выполняется
+  полями `slug` / `itemCategory` / `selectors` готового модуля.
+- **confidence**: 98%.
+
+## 1. Ядро
+
+- `packages/core/src/Core/Rules/damage-and-alterations.js` (новый, UMD/CommonJS):
+  готовый модуль из постановки без переписывания формул —
+  `stepDieSize`, `replaceFormulaDie`, `applyTwoHandTrait`,
+  `collectItemAndDamageAlterations`, `applyStrikeAlterations`,
+  `collectStrikeDamageModifiers`.
+- `packages/core/src/index.js`: экспорт `Rules.DamageAndAlterations`.
+- `packages/core/src/actor/prepare-data.js`:
+  * `weaponStrike()`: `applyTwoHandTrait(rawBase, traits, handsHeld)` перед
+    `applyStrikingRune()`; поля `weaponCategory` и `twoHandApplied`.
+  * `ruleStrike()`: поле `weaponCategory` для альтераций безоружных/rule-ударов.
+  * `maxHpBreakdown(system, items, hpRuleBonus)`: формула
+    `ancestryHp + (classHp + conMod) * level + ruleBonus`, результат содержит
+    `ruleBonus`.
+  * `prepareActorSystem()`: `hpRuleBonus = ruleModifierTotal(system, "hp")`
+    после сбора `system.ruleModifiers`, передача в `maxHpBreakdown`,
+    `system.derived.hp.ruleBonus`.
+  * `prepareStrikes()`: сбор альтераций, применение к каждому удару, затем
+    `collectStrikeDamageModifiers(..., combineRuleModifierEntries)`, затем
+    `applyBonusDamageDice`; снапшот `ruleEngine` обеспечивает идемпотентность
+    при повторной подготовке и сохранении `system.strikes` на сервере.
+- `packages/core/tests/damage-and-alterations.test.js` (новый, 12 тестов)
+  зарегистрирован в `packages/core/tests/run-node.js`.
+
+## 2. Сервер
+
+- `packages/server/tests/actor-pipeline.test.js`: ожидание исправлено с `2d8+5`
+  на `2d10+5` для Runic Warhammer (`two-hand-d10`, `handsHeld: 2`, Striking);
+  добавлена проверка `twoHandApplied === true`.
+
+## 3. Тесты и сборка
+
+- Core: `npm run test:core` — **742/742** (53 suite; +12).
+- Server: `npm run test --workspace=@pf2e/server` — **145** тестов.
+- Client: `npm run test --workspace=@pf2e/client` — **171/171**.
+- Client build: `npm run build --workspace=@pf2e/client` — успешно, **872 модуля**.
+
+### Изменённые файлы
+
+- `packages/core/src/Core/Rules/damage-and-alterations.js` (новый)
+- `packages/core/src/index.js`
+- `packages/core/src/actor/prepare-data.js`
+- `packages/core/tests/damage-and-alterations.test.js` (новый)
+- `packages/core/tests/run-node.js`
+- `packages/server/tests/actor-pipeline.test.js`
+- `docs/HANDOFF.md`
+- `docs/ROADMAP.md`
+
+---
+
+# Шаг 11.4 — Криты deadly/fatal, Блок щитом, FastHealing и авто-RollTwice
+
+## 0. Feature Readiness
+
+- **goal**: удары с `deadly-dX` / `fatal-dX` получают корректный критический
+  урон в чате; карточка урона умеет разрешать реакцию «Блок щитом»; в начале
+  хода автоматически тикает `FastHealing` / `Regeneration`; d20-броски листа
+  сами подставляют Fortune/Misfortune.
+- **pf2e_remaster_rule**:
+  * `deadly-dX`: число дополнительных кубов после удвоения — 1 (Striking 0/1),
+    2 (greater striking), 3 (major striking);
+  * `fatal-dX`: все базовые кубы оружия (включая Striking) заменяются на `dX`
+    **до** удвоения, затем добавляется ровно 1 куб `dX` **после** удвоения;
+  * Shield Block: доступен только для надетого (`held`), поднятого и не
+    сломанного щита; Твёрдость вычитается один раз, остаток одновременно
+    списывается с ХП персонажа и щита; при `shieldHp <= brokenThreshold` щит
+    становится `broken` и теряет `raised`;
+  * Fast Healing: срабатывает в начале хода, берёт наибольшее активное
+    значение, не лечит мёртвых и 0 HP для `fast-healing`, но лечит 0 HP для
+    `regeneration`;
+  * RollTwice: Fortune (`2d20kh`) и Misfortune (`2d20kl`) взаимопогашаются,
+    итоговый режим вычисляет ядро.
+- **behavior_and_boundaries**: готовый модуль ядра используется без
+  переписывания формул. Крит-бросок исполняется сервером как одно составное
+  выражение. Щит обновляется одним `room:update-actor` вместе с ХП и
+  Dying/Unconscious. Вне рамок: автоматическое списание реакции
+  (reaction budget) из карточки урона и отдельный UI для ручного редактирования
+  `FastHealing` — правила уже читают `system.rules` предметов.
+- **data_contracts**: `strike.critTraits` (`{deadly:{die,dice}|null,
+  fatal:{die,extraDice}|null}`); `dice.rollSides` для смешанных кубов;
+  `system.attributes.shield.{hp,broken,raised,hardness,brokenThreshold}`;
+  физический shield-item `{raised,broken,destroyed,system.hp}`; чат-карточка
+  `fast-healing` (`actorId,name,healed,previousHp,nextHp,maxHp,fastHealingType`).
+- **acceptance_tests**: `packages/core/tests/crits-shield-fasthealing.test.js`
+  (10), `packages/server/tests/end-of-turn-and-rolls.test.js` (+3).
+- **delegated_assumptions**: карточка Shield Block применяет урон «как
+  выпало» (без повторного IWR), что соответствует постановке
+  `incomingDamage: damage.total`; IWR уже учтён при обычном применении урона.
+- **confidence**: 98%.
+
+## 1. Ядро
+
+- `packages/core/src/Core/Rules/crits-shield-fasthealing.js` (новый,
+  UMD/CommonJS): `extractCritTraits`, `buildCritDamageSpec`,
+  `resolveShieldBlock`, `extractFastHealing`,
+  `resolveStartOfTurnFastHealing`.
+- `packages/core/src/index.js`: экспорт `Rules.CritsShieldFastHealing`.
+- `packages/core/src/actor/prepare-data.js`: `weaponStrike()` и финальный проход
+  `prepareStrikes()` пишут `critTraits` из итоговых признаков и `striking`.
+- `packages/core/tests/crits-shield-fasthealing.test.js` (новый, 10 тестов),
+  зарегистрирован в `packages/core/tests/run-node.js`.
+
+## 2. Сервер
+
+- `packages/server/src/room/encounter-session.js`:
+  * импорт `CritsShieldFastHealing`;
+  * `nextTurn()` вызывает `_triggerStartOfTurnFastHealing()` для входящего
+    бойца и возвращает `result.fastHealing`;
+  * новый `_triggerStartOfTurnFastHealing()` обновляет `attributes.hp.value` и
+    `derived.hp.value`, `combatant.currentHP`, рассылает
+    `room:directories-update` / `room:update-actor`, сохраняет комнату и
+    публикует системную карточку `fast-healing`;
+  * `CHAT_CARD_TYPES` и `normalizeChatCard()` принимают поля `fast-healing`;
+  * `parseDiceCommand()` распознаёт составное крит-выражение
+    `(NdS±K)*2+extra` и возвращает авторитетный `total`, `rolls` и `rollSides`.
+- `packages/server/tests/end-of-turn-and-rolls.test.js`: Fast Healing в
+  `nextTurn()`, пропуск 0 HP, составной крит-бросок (+3 теста).
+
+## 3. Клиент
+
+- `packages/client/src/ui/windows/character/character-data.js`:
+  `rollD20Prefix(actor, selector)` → `2d20kh` / `2d20kl` / `1d20`.
+- `CharacterTabs.jsx`: `critTraits` в списке ударов, кнопка **«💥 Крит»**,
+  крит-макрос хотбара, авто-RollTwice для атаки/MAP, навыков, Знаний,
+  Восприятия и спасбросков.
+- `CharacterSheet.jsx`: авто-RollTwice для Восприятия и спасбросков.
+- `damage-application.js`: `readHeldShield()`, `computeShieldBlock()`,
+  синхронизация `system.attributes.shield` и физического shield-предмета.
+- `ChatPanel.jsx`: кнопка **«🛡️ Блок щитом»**, тост-отчёт, Floating Combat Text,
+  карточка `FastHealingCard`, корректные грани смешанных кубов (`rollSides`).
+- `i18n.js`: RU/EN строки крита, Shield Block, ошибок щита и Fast Healing.
+- `styles.css`: стили кнопок крита и Блока щитом.
+
+## 4. Тесты и сборка
+
+- Core: `npm run test:core` — **752/752** (54 suite; +10).
+- Server: `npm run test --workspace=@pf2e/server` — **148** тестов (+3).
+- Client: `npm run test --workspace=@pf2e/client` — **171/171**.
+- Client build: `npm run build --workspace=@pf2e/client` — успешно, **878 модулей**.
+
+### Изменённые файлы
+
+- `packages/core/src/Core/Rules/crits-shield-fasthealing.js` (новый)
+- `packages/core/src/index.js`
+- `packages/core/src/actor/prepare-data.js`
+- `packages/core/tests/crits-shield-fasthealing.test.js` (новый)
+- `packages/core/tests/run-node.js`
+- `packages/server/src/room/encounter-session.js`
+- `packages/server/tests/end-of-turn-and-rolls.test.js`
+- `packages/client/src/ui/windows/character/character-data.js`
+- `packages/client/src/ui/windows/character/CharacterTabs.jsx`
+- `packages/client/src/ui/windows/CharacterSheet.jsx`
+- `packages/client/src/ui/damage-application.js`
+- `packages/client/src/ui/ChatPanel.jsx`
+- `packages/client/src/ui/i18n.js`
+- `packages/client/src/ui/styles.css`
+- `docs/HANDOFF.md`
+- `docs/ROADMAP.md`
+
+# Шаг 11.5 — Heightening, ChoiceSet filter, Assurance/Note, Crit Spec и BattleForm
+
+## 0. Feature Readiness
+
+- **goal**: автоматическое усиление урона заклинаний, динамический выбор
+  подклассов через `filter`, гарантированный результат Уверенности, вывод
+  Note-примечаний и эффекта критической специализации в чате, временная
+  подмена КБ/скоростей/ударов боевой формой и расширенные предикаты.
+- **pf2e_remaster_rule**:
+  * Heightening `interval`: шагов = `floor((castRank − baseRank) / interval)`,
+    прибавляется `steps × incrementDice`; `fixed` берёт формулу из
+    `levels[castRank]` (или ближайшего меньшего ключа ≤ castRank).
+  * Assurance (`SubstituteRoll`): результат строго `10 + proficiencyBonus`,
+    без модификатора характеристики, ACP и status/circumstance/item бонусов.
+  * Critical Specialization: sword → off-guard; knife → `1d6+itemBonus` bleed;
+    hammer/flail → Fortitude vs Class DC, провал → Prone; brawling → Fortitude
+    vs Class DC, провал → Slowed 1; spear → Clumsy 1; bow → Immobilized (Атлетика
+    КС 10); axe/pick/polearm/club/shield → текстовые эффекты таблицы.
+  * BattleForm: активный `RuleElement: BattleForm` заменяет AC/speeds/strikes в
+    подготовленном `system` без изменения авторских полей актёра.
+- **behavior_and_boundaries**: готовый модуль ядра используется без переписывания
+  формул. `castRank` круга слота и `weaponGroup`/`itemBonus` удара передаются в
+  чат-карточку; сервер сохраняет `card.notes`/`card.castRank` и
+  `rollData.weaponGroup`/`itemBonus`. Вне рамок: реакция из карточки урона и UI
+  ручного выбора круга у спонтанных заклинателей.
+- **data_contracts**: `Rules.AdvancedMechanics.*`; `card.notes[]`
+  (`{title,text,outcome,sourceItemId}`), `card.castRank`;
+  `rollData.weaponGroup`/`rollData.itemBonus`; `system.effectSlugs`;
+  `system.battleForm`; `strike.group`; `strike.source === "battle-form"`.
+- **acceptance_tests**: `packages/core/tests/advanced-mechanics.test.js` (17).
+- **delegated_assumptions**: обнаружение Assurance в UI — по
+  `SubstituteRoll`-правилу с селектором/`rulesSelections` (не тестируется
+  клиентскими тестами).
+- **confidence**: 97%.
+
+## 1. Ядро
+
+- `packages/core/src/Core/Rules/advanced-mechanics.js` (новый, UMD/CommonJS):
+  `addDiceFormula`, `heightenSpellDamage`, `getCriticalSpecialization`,
+  `collectRollNotes`, `resolveAssuranceTotal`, `extractBattleForm`.
+- `packages/core/src/index.js`: экспорт `Rules.AdvancedMechanics`.
+- `packages/core/src/actor/prepare-data.js`:
+  * `rulePredicatesPass(predicate, system, item, targetContext)` — добавлены
+    `self:condition:<slug>`, `self:effect:<slug>` (`system.effects` +
+    `system.effectSlugs`), `target:trait:<slug>`, `target:condition:<slug>`;
+  * `prepareActorSystem()` материализует `system.effectSlugs`, вызывает
+    `extractBattleForm()` и `applyBattleForm()` (подмена `attributes.ac.value`,
+    `derived.armorClass.value`, `derived.speeds`, генерация ударов формы с
+    `source: "battle-form"`);
+  * `weaponStrike()` пишет `strike.group` из `system.weaponType`.
+- `packages/core/src/Core/Rules/rule-elements-ext.js`: `extractChoiceSets()`
+  возвращает ChoiceSet с `dynamicFilter` и `choices: []` для `choices.filter`.
+- `packages/core/tests/advanced-mechanics.test.js` (новый, 17 тестов),
+  зарегистрирован в `packages/core/tests/run-node.js`.
+
+## 2. Сервер
+
+- `packages/server/src/room/encounter-session.js`:
+  * `normalizeChatCard()` сохраняет `notes` (`normalizeChatNotes`) и `castRank`;
+  * `normalizeAttackRollRequest()` / `buildAttackRollData()` сохраняют
+    `weaponGroup`/`itemBonus` (и в реплейном `request` для переброса Очком Героя).
+
+## 3. Клиент
+
+- `packages/client/src/ui/windows/character/CharacterTabs.jsx`:
+  * импорт `AdvancedMechanics` и `rulePredicatesPass`;
+  * `spellChatText`/`spellCardPayload`/`sendSpellCard` принимают `castRank`,
+    `heightenSpellDamage` усиляет формулу, в карточке `castRank`;
+  * `SkillsTab` — кнопка **«10»** (Assurance) рядом с навыком при наличии
+    `SubstituteRoll`, клик шлёт `resolveAssuranceTotal` в чат;
+  * `CombatTab` — `collectRollNotes(actor, selector)` в `card.notes[]` для
+    атаки/урона/крита, `weaponGroup`/`itemBonus` в `buildAttackRollPayload`.
+- `packages/client/src/ui/windows/CharacterSheet.jsx`: `fetchDynamicChoices()`
+  разрешает `dynamicFilter` через `GET /api/compendiums/feats?...&traitsIn=…`
+  перед открытием `ChoiceSetModal`.
+- `packages/client/src/ui/attack-targets.js`: `buildAttackRollPayload` принимает
+  `weaponGroup`/`itemBonus` и кладёт их в payload.
+- `packages/client/src/ui/ChatPanel.jsx`: `RollNotesCard` (список `card.notes`),
+  плашка критической специализации в `AttackRollCard` при `degree === 3`.
+- `packages/client/src/ui/i18n.js`: RU/EN строки Assurance, Crit Spec,
+  BattleForm, SpellHeightened.
+- `packages/client/src/ui/styles.css`: `.pf2e-assurance-button`,
+  `.chat-roll-notes`, `.chat-attack__crit-spec`.
+
+## 4. Тесты и сборка
+
+- Core: `npm run test:core` — **769/769** (55 suite; +17).
+- Server: `npm run test --workspace=@pf2e/server` — **148** тестов.
+- Client: `npm run test --workspace=@pf2e/client` — **171/171**.
+- Client build: `npm run build --workspace=@pf2e/client` — успешно, **881 модуль**.
+
+### Изменённые файлы
+
+- `packages/core/src/Core/Rules/advanced-mechanics.js` (новый)
+- `packages/core/src/index.js`
+- `packages/core/src/actor/prepare-data.js`
+- `packages/core/src/Core/Rules/rule-elements-ext.js`
+- `packages/core/tests/advanced-mechanics.test.js` (новый)
+- `packages/core/tests/run-node.js`
+- `packages/server/src/room/encounter-session.js`
+- `packages/client/src/ui/attack-targets.js`
+- `packages/client/src/ui/windows/character/CharacterTabs.jsx`
+- `packages/client/src/ui/windows/CharacterSheet.jsx`
+- `packages/client/src/ui/ChatPanel.jsx`
+- `packages/client/src/ui/i18n.js`
+- `packages/client/src/ui/styles.css`
+- `docs/HANDOFF.md`
+- `docs/ROADMAP.md`

@@ -2,20 +2,33 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { formatMessage, useTranslation } from "../i18n.js";
+import { handleIconError, PLACEHOLDER_IMAGE, resolveIconPath } from "../icon-resolver.js";
 import { useStore } from "../StoreContext.jsx";
-import { ACTOR_TOKEN_PAYLOAD_TYPE, setDragPayload } from "../drag-payloads.js";
+import {
+  ACTOR_TOKEN_PAYLOAD_TYPE,
+  COMPENDIUM_PAYLOAD_TYPE,
+  canAcceptDrag,
+  readDragPayload,
+  setDragPayload,
+} from "../drag-payloads.js";
 import { confirmAction } from "../overlays/dialog-service.js";
 import { canEditActor, canViewActor } from "../permissions.js";
 import { showToast } from "../toast.js";
 import OwnershipModal from "./OwnershipModal.jsx";
 import SceneConfigModal from "./SceneConfigModal.jsx";
+import UiIcon from "../icons/UiIcon.jsx";
+import DirectoryItemModal from "../windows/DirectoryItemModal.jsx";
 
-const PLACEHOLDER_IMAGE = "/assets/ui/item-placeholder.svg";
 const DEFAULT_FOLDER_COLOR = "#3a4356";
+const FOLDER_COLOR_PALETTE = [
+  "#e88d4f", "#e03131", "#a61e4d", "#862e9c", "#5f3dc4", "#364fc7",
+  "#1971c2", "#0c8599", "#099268", "#2f9e44", "#8c6d1f", "#495057",
+];
+const DIRECTORY_REORDER_MIME = "application/x-pf2e-dir-reorder";
 
 const DIRECTORY_CONFIG = {
   scenes: {
-    icon: "🗺️",
+    icon: "map",
     titleKey: "PF2E.Platform.Directory.Scenes",
     titleFallback: "Scenes",
     createLabelKey: "PF2E.Platform.Directory.CreateScene",
@@ -28,7 +41,7 @@ const DIRECTORY_CONFIG = {
     emptyFallback: "No scenes yet.",
   },
   actors: {
-    icon: "👤",
+    icon: "user",
     titleKey: "PF2E.Platform.Directory.Actors",
     titleFallback: "Actors",
     createLabelKey: "PF2E.Platform.Directory.CreateActor",
@@ -41,7 +54,7 @@ const DIRECTORY_CONFIG = {
     emptyFallback: "No actors yet.",
   },
   items: {
-    icon: "💼",
+    icon: "package",
     titleKey: "PF2E.Platform.Directory.Items",
     titleFallback: "Items",
     createLabelKey: "PF2E.Platform.Directory.CreateItem",
@@ -54,7 +67,7 @@ const DIRECTORY_CONFIG = {
     emptyFallback: "No items yet.",
   },
   journals: {
-    icon: "📖",
+    icon: "book",
     titleKey: "PF2E.Platform.Directory.Journals",
     titleFallback: "Journals",
     createLabelKey: "PF2E.Platform.Directory.CreateJournal",
@@ -77,12 +90,6 @@ function localizeDirectoryConfig(config, t) {
     searchPlaceholder: t(config.searchKey, config.searchFallback),
     emptyLabel: t(config.emptyKey, config.emptyFallback),
   };
-}
-
-function sortByName(a, b) {
-  return String(a.name || "").localeCompare(String(b.name || ""), "ru", {
-    sensitivity: "base",
-  });
 }
 
 /**
@@ -111,6 +118,12 @@ function actorSubtitle(entry, t) {
       { level },
     );
   }
+  if (entry?.actorType === "hazard") {
+    return formatMessage(
+      t("PF2E.Platform.Directory.HazardLevel", "Hazard {level}"),
+      { level },
+    );
+  }
   return formatMessage(
     t("PF2E.Platform.Directory.LevelSuffix", "Level {level}"),
     { level },
@@ -136,10 +149,10 @@ function entrySubtitle(kind, entry, t) {
   return "";
 }
 
-function FolderModal({ kind, onCancel, onCreate, t }) {
-  const [name, setName] = useState("");
-  const [color, setColor] = useState(DEFAULT_FOLDER_COLOR);
-  const [sortMode, setSortMode] = useState("alpha");
+function FolderModal({ folder, onCancel, onCreate, onSave, t }) {
+  const [name, setName] = useState(folder?.name || "");
+  const [color, setColor] = useState(folder?.color || "");
+  const [sortMode, setSortMode] = useState(folder?.sortMode || "manual");
 
   const submit = (event) => {
     event.preventDefault();
@@ -147,9 +160,9 @@ function FolderModal({ kind, onCancel, onCreate, t }) {
     if (trimmed === "") {
       return;
     }
-    onCreate({
+    (folder ? onSave : onCreate)({
       name: trimmed,
-      color: /^#[0-9a-fA-F]{6}$/.test(color) ? color : DEFAULT_FOLDER_COLOR,
+      color: /^#[0-9a-fA-F]{6}$/.test(color) ? color : null,
       sortMode,
     });
   };
@@ -165,8 +178,9 @@ function FolderModal({ kind, onCancel, onCreate, t }) {
       >
         <header className="modal-window__header">
           <h2 className="modal-window__title" id="folder-modal-title">
-            📁 {t("PF2E.Platform.Common.Folder", "Folder")}:{" "}
-            {t("PF2E.Platform.Common.Folder", "Folder")}
+            <UiIcon name="folder" size={14} /> {folder
+              ? t("PF2E.Platform.Directory.EditFolder", "Edit folder")
+              : t("PF2E.Platform.Directory.CreateFolder", "Create Folder")}
           </h2>
         </header>
         <div className="modal-window__body">
@@ -190,7 +204,8 @@ function FolderModal({ kind, onCancel, onCreate, t }) {
             <span className="modal-field__label">
               {t("PF2E.Platform.Directory.ColorHex", "Color (HEX)")}
             </span>
-            <span className="modal-color-row">
+            <span className="modal-color-controls">
+              <span className="modal-color-row">
               <input
                 type="color"
                 className="modal-color-picker"
@@ -205,8 +220,26 @@ function FolderModal({ kind, onCancel, onCreate, t }) {
                 className="ui-input modal-color-hex"
                 value={color}
                 maxLength={7}
+                placeholder={t("PF2E.Platform.Directory.DefaultFolderColor", "Default")}
                 onChange={(event) => setColor(event.target.value)}
               />
+              </span>
+              <span className="modal-color-palette" role="group" aria-label={t("PF2E.Platform.Directory.QuickColors", "Quick colors")}>
+                {FOLDER_COLOR_PALETTE.map((swatch) => (
+                  <button
+                    key={swatch}
+                    type="button"
+                    className="modal-color-swatch"
+                    style={{ backgroundColor: swatch }}
+                    aria-label={swatch}
+                    aria-pressed={color.toLowerCase() === swatch}
+                    onClick={() => setColor(swatch)}
+                  />
+                ))}
+              </span>
+              <button type="button" className="ui-button modal-color-reset" onClick={() => setColor("")}>
+                {t("PF2E.Platform.Directory.ResetFolderColor", "Reset color")}
+              </button>
             </span>
           </label>
 
@@ -245,7 +278,9 @@ function FolderModal({ kind, onCancel, onCreate, t }) {
             className="ui-button ui-button--primary"
             disabled={name.trim() === ""}
           >
-            {t("PF2E.Platform.Directory.CreateFolder", "📁 Create Folder")}
+            {folder
+              ? t("PF2E.Platform.Common.Save", "Save")
+              : t("PF2E.Platform.Directory.CreateFolder", "Create Folder")}
           </button>
         </footer>
       </form>
@@ -273,7 +308,7 @@ function CreateEntryModal({ kind, folders, initialFolderId, onCancel, onCreate, 
     };
     if (kind === "actors") {
       data.actorType = actorType;
-      data.level = actorType === "npc" ? 1 : 1;
+      data.level = 1;
     }
     if (kind === "items") {
       data.itemType = itemType;
@@ -292,7 +327,7 @@ function CreateEntryModal({ kind, folders, initialFolderId, onCancel, onCreate, 
       >
         <header className="modal-window__header">
           <h2 className="modal-window__title" id="create-entry-title">
-            {config.icon} {config.createTitle}
+            <UiIcon name={config.icon} size={14} /> {config.createTitle}
           </h2>
         </header>
         <div className="modal-window__body">
@@ -327,6 +362,9 @@ function CreateEntryModal({ kind, folders, initialFolderId, onCancel, onCreate, 
                 </option>
                 <option value="npc">
                   {t("PF2E.Platform.Directory.GmCharacter", "GM Character")}
+                </option>
+                <option value="hazard">
+                  {t("PF2E.Platform.Directory.Hazard", "Hazard")}
                 </option>
               </select>
             </label>
@@ -374,7 +412,7 @@ function CreateEntryModal({ kind, folders, initialFolderId, onCancel, onCreate, 
               onChange={(event) => setFolderId(event.target.value)}
             >
               <option value="">
-                {t("PF2E.Platform.Common.NoFolder", "No folder")}
+                {t("PF2E.Platform.Directory.RootFolder", "Root")}
               </option>
               {folders.map((folder) => (
                 <option key={folder.id} value={folder.id}>
@@ -417,7 +455,35 @@ function EntryRow({
   canConfigureScene = false,
   canDragActor = false,
   canViewActorEntry = true,
+  onOpenItem,
+  onDirectoryDragStart,
+  onDirectoryDragOver,
+  onDirectoryDrop,
+  onDirectoryDragEnd,
+  dropPosition = null,
 }) {
+  const handleDragStart = (event) => {
+    if (typeof onDirectoryDragStart === "function") {
+      onDirectoryDragStart(event, entry);
+    }
+    if (kind === "actors" && canDragActor) {
+      setDragPayload(event, {
+        type: ACTOR_TOKEN_PAYLOAD_TYPE,
+        actorId: entry?.id,
+        name: entry?.name || "",
+        img: entry?.img || null,
+      }, "copyMove");
+    } else if (kind === "items") {
+      setDragPayload(event, {
+        type: COMPENDIUM_PAYLOAD_TYPE,
+        category: "directory-items",
+        entry,
+      }, "copyMove");
+    }
+  };
+  const reorderClass = dropPosition
+    ? " directory-entry--drop-" + dropPosition
+    : "";
   if (kind === "scenes") {
     const isActive = entry.id === activeSceneId;
     const isViewed = entry.id === viewedSceneId;
@@ -429,11 +495,16 @@ function EntryRow({
     return (
       <div
         className={
-          "directory-scene-card" +
+          "directory-scene-card" + reorderClass +
           (isActive ? " directory-scene-card--active" : "") +
           (isViewed ? " directory-scene-card--viewed" : "")
         }
         title={entry.name}
+        draggable
+        onDragStart={handleDragStart}
+        onDragOver={onDirectoryDragOver}
+        onDrop={onDirectoryDrop}
+        onDragEnd={onDirectoryDragEnd}
         role="button"
         tabIndex={0}
         aria-pressed={isActive}
@@ -471,7 +542,7 @@ function EntryRow({
                 ? t("PF2E.Platform.Scene.Active", "Active scene")
                 : entry.folderId
                   ? t("PF2E.Platform.Scene.InFolder", "In folder")
-                  : t("PF2E.Platform.Scene.NoFolder", "No folder")}
+                  : t("PF2E.Platform.Directory.Scene", "Scene")}
           </span>
         </span>
         <button
@@ -550,32 +621,25 @@ function EntryRow({
 
   const isJournal = kind === "journals";
   const isActor = kind === "actors";
+  const isItem = kind === "items";
   const entryId = entry?.id;
   const entryName = entry?.name || "";
   const openEntry = isJournal
     ? () => onOpenJournal(entryId)
+    : isItem && typeof onOpenItem === "function"
+      ? () => onOpenItem(entry)
     : isActor && typeof onOpenActor === "function"
       ? () => onOpenActor(entryId)
       : undefined;
-  const actorDragProps = isActor && canDragActor
-    ? {
-        draggable: true,
-        onDragStart: (event) =>
-          setDragPayload(event, {
-            type: ACTOR_TOKEN_PAYLOAD_TYPE,
-            actorId: entryId,
-            name: entryName,
-            img: entry?.img || null,
-          }),
-      }
-    : {};
   return (
     <button
       type="button"
       className={
         "directory-entry" +
+        reorderClass +
         (isJournal ? " directory-entry--journal" : "") +
         (isActor ? " directory-entry--actor" : "") +
+        (isItem ? " directory-entry--item" : "") +
         (isActor && canDragActor ? " directory-entry--draggable" : "") +
         (isActor && !canViewActorEntry ? " directory-entry--locked" : "")
       }
@@ -598,21 +662,43 @@ function EntryRow({
           : entryName
       }
       onClick={openEntry}
+      draggable
+      onDragStart={handleDragStart}
+      onDragOver={onDirectoryDragOver}
+      onDrop={onDirectoryDrop}
+      onDragEnd={onDirectoryDragEnd}
       onContextMenu={
         isActor && typeof onActorContextMenu === "function"
           ? (event) => onActorContextMenu(event, entry)
           : undefined
       }
-      {...actorDragProps}
     >
       <span className="directory-entry__icon" aria-hidden="true">
-        {kind === "actors"
-          ? entry?.actorType === "npc"
-            ? "👹"
-            : "🧙"
-          : kind === "items"
-            ? "🎒"
-            : "📖"}
+        {entry?.img ? (
+          <img
+            src={resolveIconPath(entry.img, {
+              type: isActor
+                ? entry.actorType || entry.type || "character"
+                : entry.type || "equipment",
+              traits: entry.traits,
+            })}
+            alt=""
+            loading="lazy"
+            onError={handleIconError}
+          />
+        ) : kind === "actors" ? (
+          entry?.actorType === "hazard" ? (
+            <UiIcon name="alert" size={17} />
+          ) : entry?.actorType === "npc" ? (
+            <UiIcon name="skull" size={17} />
+          ) : (
+            <UiIcon name="user" size={17} />
+          )
+        ) : kind === "items" ? (
+          <UiIcon name="package" size={17} />
+        ) : (
+          <UiIcon name="book" size={17} />
+        )}
       </span>
       <span className="directory-entry__body">
         <span className="directory-entry__name">{entryName}</span>
@@ -661,17 +747,36 @@ export default function DirectoryPanel({ kind, onOpenJournal, onOpenActor }) {
   const [collapsedFolders, setCollapsedFolders] = useState(() => new Set());
   const [createState, setCreateState] = useState(null);
   const [folderModalOpen, setFolderModalOpen] = useState(false);
+  const [editingFolder, setEditingFolder] = useState(null);
+  const [dropIndicator, setDropIndicator] = useState(null);
+  const [dropActive, setDropActive] = useState(false);
   const [error, setError] = useState("");
   const [actorMenu, setActorMenu] = useState(null);
   const [sceneMenu, setSceneMenu] = useState(null);
   const [ownershipActor, setOwnershipActor] = useState(null);
   const [sceneConfig, setSceneConfig] = useState(null);
+  const [editingItem, setEditingItem] = useState(null);
   const menuRef = useRef(null);
   const sceneMenuRef = useRef(null);
+  const directoryDragPayloadRef = useRef(null);
   const fileInputRef = useRef(null);
   const sceneImportRef = useRef(null);
   const importTargetRef = useRef(null);
   const sceneImportTargetRef = useRef(null);
+
+  useEffect(() => {
+    const resetDrag = () => {
+      setDropActive(false);
+      setDropIndicator(null);
+      directoryDragPayloadRef.current = null;
+    };
+    window.addEventListener("dragend", resetDrag);
+    window.addEventListener("drop", resetDrag);
+    return () => {
+      window.removeEventListener("dragend", resetDrag);
+      window.removeEventListener("drop", resetDrag);
+    };
+  }, []);
 
   useEffect(() => {
     if (!actorMenu && !sceneMenu) {
@@ -724,16 +829,11 @@ export default function DirectoryPanel({ kind, onOpenJournal, onOpenActor }) {
   }, [directory.folders, filteredEntries, query]);
 
   const unfiled = useMemo(() => {
-    const list = filteredEntries.filter((entry) => !entry.folderId);
-    return [...list].sort(sortByName);
+    return filteredEntries.filter((entry) => !entry.folderId);
   }, [filteredEntries]);
 
   const entriesForFolder = (folder) => {
-    const list = filteredEntries.filter((entry) => entry.folderId === folder.id);
-    if (folder.sortMode === "manual") {
-      return list;
-    }
-    return [...list].sort(sortByName);
+    return filteredEntries.filter((entry) => entry.folderId === folder.id);
   };
 
   const toggleFolder = (folderId) => {
@@ -748,9 +848,35 @@ export default function DirectoryPanel({ kind, onOpenJournal, onOpenActor }) {
     });
   };
 
+  /**
+   * Report a failed directory mutation in all three places: the inline panel
+   * error, a toast (the sidebar may be scrolled away or on another tab) and the
+   * browser console for debugging.
+   */
+  const reportDirectoryError = (fallbackKey, fallbackText, requestError) => {
+    const message =
+      requestError && requestError.message
+        ? requestError.message
+        : t(fallbackKey, fallbackText);
+    setError(message);
+    showToast(message, { kind: "error" });
+    if (typeof console !== "undefined" && typeof console.error === "function") {
+      console.error("[pf2e] directory request failed:", requestError || message);
+    }
+    return message;
+  };
+
   const requireClient = () => {
-    if (!networkClient) {
-      setError(t("PF2E.Platform.Directory.NoConnection", "No connection to the server."));
+    if (!networkClient || networkClient.connected === false) {
+      const message = t(
+        "PF2E.Platform.Directory.NoConnection",
+        "No connection to the server.",
+      );
+      setError(message);
+      showToast(message, { kind: "error" });
+      if (typeof console !== "undefined" && typeof console.error === "function") {
+        console.error("[pf2e] directory request failed: " + message);
+      }
       return false;
     }
     return true;
@@ -762,12 +888,10 @@ export default function DirectoryPanel({ kind, onOpenJournal, onOpenActor }) {
       return;
     }
     networkClient.createFolder(kind, data).catch((createError) => {
-      setError(
-        createError.message ||
-          t(
-            "PF2E.Platform.Directory.ErrorCreateFolder",
-            "Failed to create the folder.",
-          ),
+      reportDirectoryError(
+        "PF2E.Platform.Directory.ErrorCreateFolder",
+        "Failed to create the folder.",
+        createError,
       );
     });
   };
@@ -778,12 +902,108 @@ export default function DirectoryPanel({ kind, onOpenJournal, onOpenActor }) {
       return;
     }
     networkClient.createDirectoryEntry(kind, data).catch((createError) => {
-      setError(
-        createError.message ||
-          t(
-            "PF2E.Platform.Directory.ErrorCreateEntry",
-            "Failed to create the entry.",
-          ),
+      reportDirectoryError(
+        "PF2E.Platform.Directory.ErrorCreateEntry",
+        "Failed to create the entry.",
+        createError,
+      );
+    });
+  };
+
+  // ------------------------------------------- Bestiary drop (Phase 9.2)
+
+  const importMonster = async (entry) => {
+    if (!entry || !entry.id) {
+      return;
+    }
+    if (!requireClient()) {
+      return;
+    }
+    const response = await fetch(
+      "/api/compendiums/monsters/" +
+        encodeURIComponent(entry.id) +
+        "?lang=" +
+        encodeURIComponent(language),
+      { headers: { Accept: "application/json" } },
+    );
+    if (!response.ok) {
+      throw new Error("HTTP " + response.status + " " + response.statusText);
+    }
+    const document = await response.json();
+    const rawType = String(
+      document.actorType || document.type || entry.actorType || entry.type || "npc",
+    ).toLowerCase();
+    const actorType = rawType === "hazard" ? "hazard" : "npc";
+    const levelValue =
+      document.system?.details?.level?.value ??
+      document.level ??
+      entry.level ??
+      1;
+    const level = Number.isFinite(Number(levelValue))
+      ? Math.trunc(Number(levelValue))
+      : 1;
+    const system =
+      document.system &&
+      typeof document.system === "object" &&
+      !Array.isArray(document.system)
+        ? document.system
+        : {};
+    const items = Array.isArray(document?.items) ? document.items : [];
+    const name = document.name || entry.name || "Monster";
+
+    await networkClient.createDirectoryEntry("actors", {
+      name,
+      actorType,
+      level,
+      img: document.img || entry.img || null,
+      system,
+      items,
+    });
+    showToast(
+      formatMessage(
+        t(
+          "PF2E.Platform.Directory.MonsterImported",
+          'Bestiary entry "{name}" added to Actors.',
+        ),
+        { name },
+      ),
+    );
+  };
+
+  const handleDirectoryDragOver = (event) => {
+    if (kind !== "actors" || !canAcceptDrag(event)) {
+      return;
+    }
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+    setDropActive(true);
+  };
+
+  const handleDirectoryDragLeave = (event) => {
+    if (event.currentTarget.contains(event.relatedTarget)) {
+      return;
+    }
+    setDropActive(false);
+  };
+
+  const handleDirectoryDrop = (event) => {
+    setDropActive(false);
+    if (kind !== "actors") {
+      return;
+    }
+    const payload = readDragPayload(event.dataTransfer);
+    if (!payload || payload.type !== COMPENDIUM_PAYLOAD_TYPE) {
+      return;
+    }
+    if (payload.category !== "monsters" || !payload.entry) {
+      return;
+    }
+    event.preventDefault();
+    importMonster(payload.entry).catch((importError) => {
+      reportDirectoryError(
+        "PF2E.Platform.Directory.MonsterImportFailed",
+        "Failed to import the Bestiary entry.",
+        importError,
       );
     });
   };
@@ -1037,9 +1257,10 @@ export default function DirectoryPanel({ kind, onOpenJournal, onOpenActor }) {
         showToast(t("PF2E.Platform.Scene.Copied", "Scene duplicated.")),
       )
       .catch((copyError) => {
-        setError(
-          copyError.message ||
-            t("PF2E.Platform.Scene.ImportFailed", "Failed to import the scene."),
+        reportDirectoryError(
+          "PF2E.Platform.Directory.ErrorCopyScene",
+          "Failed to duplicate the scene.",
+          copyError,
         );
       });
   };
@@ -1104,7 +1325,7 @@ export default function DirectoryPanel({ kind, onOpenJournal, onOpenActor }) {
         !Array.isArray(entry.system)
           ? entry.system
           : {},
-      items: Array.isArray(entry.items) ? entry.items : [],
+      items: Array.isArray(entry?.items) ? entry.items : [],
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], {
       type: "application/json",
@@ -1209,15 +1430,13 @@ export default function DirectoryPanel({ kind, onOpenJournal, onOpenActor }) {
         img: entry.img,
         folderId: entry.folderId,
         system: entry.system || {},
-        items: Array.isArray(entry.items) ? entry.items : [],
+        items: Array.isArray(entry?.items) ? entry.items : [],
       })
       .catch((copyError) => {
-        setError(
-          copyError.message ||
-            t(
-              "PF2E.Platform.Directory.ErrorCopyActor",
-              "Failed to duplicate the actor.",
-            ),
+        reportDirectoryError(
+          "PF2E.Platform.Directory.ErrorCopyActor",
+          "Failed to duplicate the actor.",
+          copyError,
         );
       });
   };
@@ -1329,18 +1548,263 @@ export default function DirectoryPanel({ kind, onOpenJournal, onOpenActor }) {
       });
   };
 
+  const saveFolder = (data) => {
+    if (!editingFolder || !requireClient()) return;
+    networkClient
+      .updateDirectoryFolder(kind, editingFolder.id, data)
+      .then(() => setEditingFolder(null))
+      .catch((saveError) => {
+        reportDirectoryError(
+          "PF2E.Platform.Directory.ErrorUpdateFolder",
+          "Failed to update the folder.",
+          saveError,
+        );
+      });
+  };
+
+  const readDirectoryReorder = (dataTransfer) => {
+    if (!dataTransfer) return null;
+    const raw = dataTransfer.getData(DIRECTORY_REORDER_MIME);
+    if (!raw) {
+      const currentPayload = directoryDragPayloadRef.current;
+      return currentPayload?.kind === kind ? currentPayload : null;
+    }
+    try {
+      const payload = JSON.parse(raw);
+      return payload && payload.kind === kind ? payload : null;
+    } catch (error) {
+      return null;
+    }
+  };
+
+  const hasDirectoryReorder = (event) =>
+    Boolean(
+      event?.dataTransfer &&
+        Array.from(event.dataTransfer.types || []).includes(DIRECTORY_REORDER_MIME),
+    );
+
+  const handleDirectoryDragStart = (event, entry) => {
+    const payload = { kind, type: "entry", entryId: entry.id };
+    directoryDragPayloadRef.current = payload;
+    event.dataTransfer.effectAllowed = "copyMove";
+    event.dataTransfer.setData(
+      DIRECTORY_REORDER_MIME,
+      JSON.stringify(payload),
+    );
+  };
+
+  const handleEntryDragOver = (event, entry) => {
+    if (!hasDirectoryReorder(event)) return;
+    const payload = readDirectoryReorder(event.dataTransfer);
+    if (!payload || payload.type !== "entry" || payload.entryId === entry.id) return;
+    event.preventDefault();
+    event.stopPropagation();
+    event.dataTransfer.dropEffect = "move";
+    const rect = event.currentTarget.getBoundingClientRect();
+    const position = event.clientY < rect.top + rect.height / 2 ? "before" : "after";
+    setDropIndicator({ type: "entry", id: entry.id, position });
+  };
+
+  const reorderEntry = (payload, targetFolderId, targetEntry, position) => {
+    const targetEntries = directory.entries.filter(
+      (entry) => (entry.folderId || null) === (targetFolderId || null),
+    );
+    let targetIndex = targetEntries.length;
+    if (targetEntry) {
+      const index = targetEntries.findIndex((entry) => entry.id === targetEntry.id);
+      if (index >= 0) targetIndex = index + (position === "after" ? 1 : 0);
+    }
+    if (!requireClient()) return;
+    networkClient
+      .reorderDirectory(kind, {
+        moveEntry: {
+          entryId: payload.entryId,
+          targetFolderId: targetFolderId || null,
+          targetIndex,
+        },
+      })
+      .catch((reorderError) => {
+        reportDirectoryError(
+          "PF2E.Platform.Directory.ErrorReorder",
+          "Failed to reorder directory entries.",
+          reorderError,
+        );
+      });
+  };
+
+  const handleEntryDrop = (event, targetFolderId, targetEntry) => {
+    const payload = readDirectoryReorder(event.dataTransfer);
+    if (!payload || payload.type !== "entry") return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (targetEntry && targetEntry.id === payload.entryId) {
+      setDropIndicator(null);
+      return;
+    }
+    const position =
+      dropIndicator?.type === "entry" && dropIndicator.id === targetEntry?.id
+        ? dropIndicator.position
+        : "after";
+    reorderEntry(payload, targetFolderId, targetEntry, position);
+    setDropIndicator(null);
+  };
+
+  const handleRootDragOver = (event) => {
+    const payload = readDirectoryReorder(event.dataTransfer);
+    if (!payload || payload.type !== "entry") return;
+    event.preventDefault();
+    event.stopPropagation();
+    event.dataTransfer.dropEffect = "move";
+    setDropIndicator({ type: "root" });
+  };
+
+  const handleRootDrop = (event) => {
+    const payload = readDirectoryReorder(event.dataTransfer);
+    if (!payload || payload.type !== "entry") return;
+    event.preventDefault();
+    event.stopPropagation();
+    reorderEntry(payload, null, null, "after");
+    setDropIndicator(null);
+  };
+
+  const handleFolderDragStart = (event, folder) => {
+    const payload = { kind, type: "folder", folderId: folder.id };
+    directoryDragPayloadRef.current = payload;
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData(
+      DIRECTORY_REORDER_MIME,
+      JSON.stringify(payload),
+    );
+  };
+
+  const handleFolderDragOver = (event, folder) => {
+    if (!hasDirectoryReorder(event)) return;
+    const payload = readDirectoryReorder(event.dataTransfer);
+    if (!payload) return;
+    event.preventDefault();
+    event.stopPropagation();
+    event.dataTransfer.dropEffect = payload.type === "folder" ? "move" : "move";
+    if (payload.type === "entry") {
+      setDropIndicator({ type: "folder-target", id: folder.id });
+      return;
+    }
+    if (payload.type !== "folder" || payload.folderId === folder.id) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    setDropIndicator({
+      type: "folder",
+      id: folder.id,
+      position: event.clientY < rect.top + rect.height / 2 ? "before" : "after",
+    });
+  };
+
+  const handleFolderDrop = (event, folder) => {
+    const payload = readDirectoryReorder(event.dataTransfer);
+    if (!payload) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (payload.type === "entry") {
+      reorderEntry(payload, folder.id, null, "after");
+    } else if (payload.type === "folder" && payload.folderId !== folder.id) {
+      const ids = directory.folders.map((item) => item.id);
+      const sourceIndex = ids.indexOf(payload.folderId);
+      const targetIndex = ids.indexOf(folder.id);
+      if (sourceIndex >= 0 && targetIndex >= 0) {
+        ids.splice(sourceIndex, 1);
+        const adjustedTarget = targetIndex - (sourceIndex < targetIndex ? 1 : 0);
+        const insertIndex = adjustedTarget + (dropIndicator?.position === "after" ? 1 : 0);
+        ids.splice(Math.max(0, Math.min(insertIndex, ids.length)), 0, payload.folderId);
+        if (!requireClient()) return;
+        networkClient.reorderDirectory(kind, { folderIds: ids }).catch((reorderError) => {
+          reportDirectoryError(
+            "PF2E.Platform.Directory.ErrorReorder",
+            "Failed to reorder directory folders.",
+            reorderError,
+          );
+        });
+      }
+    }
+    setDropIndicator(null);
+  };
+
+  const handleDirectoryDragEnd = () => setDropIndicator(null);
+
+  const saveDirectoryItem = (data) => {
+    if (!editingItem || !requireClient()) return;
+    networkClient
+      .updateDirectoryItem(editingItem.id, data)
+      .then(() => setEditingItem(null))
+      .catch((saveError) => {
+        reportDirectoryError(
+          "PF2E.Platform.Directory.ErrorUpdateItem",
+          "Failed to save the item.",
+          saveError,
+        );
+      });
+  };
+
   const openCreate = (folderId = null) => {
     setCreateState({ folderId });
   };
 
+  const renderEntry = (entry, targetFolderId) => (
+    <EntryRow
+      key={entry.id}
+      kind={kind}
+      entry={entry}
+      t={t}
+      onOpenJournal={onOpenJournal}
+      onOpenActor={requestOpenActor}
+      onActorContextMenu={openActorContextMenu}
+      onSceneContextMenu={openSceneContextMenu}
+      activeSceneId={activeSceneId}
+      viewedSceneId={viewedSceneId}
+      onActivateScene={activateScene}
+      onConfigureScene={openSceneConfig}
+      canConfigureScene={kind === "scenes" && activeRole === "gm"}
+      canDragActor={actorEdit(entry)}
+      canViewActorEntry={actorAccess(entry)}
+      onOpenItem={setEditingItem}
+      onDirectoryDragStart={handleDirectoryDragStart}
+      onDirectoryDragOver={(event) => handleEntryDragOver(event, entry)}
+      onDirectoryDrop={(event) => handleEntryDrop(event, targetFolderId, entry)}
+      onDirectoryDragEnd={handleDirectoryDragEnd}
+      dropPosition={
+        dropIndicator?.type === "entry" && dropIndicator.id === entry.id
+          ? dropIndicator.position
+          : null
+      }
+    />
+  );
+
   const renderFolder = (folder) => {
     const folderEntries = entriesForFolder(folder);
     const collapsed = collapsedFolders.has(folder.id);
+    const headerDropClass =
+      dropIndicator?.id === folder.id && dropIndicator.type === "folder"
+        ? " directory-folder__header--drop-" + dropIndicator.position
+        : dropIndicator?.id === folder.id && dropIndicator.type === "folder-target"
+          ? " directory-folder__header--drop-target"
+          : "";
     return (
       <section className="directory-folder" key={folder.id}>
         <div
-          className="directory-folder__header"
-          style={{ backgroundColor: folder.color || DEFAULT_FOLDER_COLOR }}
+          className={"directory-folder__header" + headerDropClass}
+          style={folder.color ? { backgroundColor: folder.color } : undefined}
+          draggable
+          onDragStart={(event) => handleFolderDragStart(event, folder)}
+          onDragOver={(event) => handleFolderDragOver(event, folder)}
+          onDrop={(event) => handleFolderDrop(event, folder)}
+          onDragEnd={handleDirectoryDragEnd}
+          onClick={() => toggleFolder(folder.id)}
+          role="button"
+          tabIndex={0}
+          onKeyDown={(event) => {
+            if (event.target !== event.currentTarget) return;
+            if (event.key === "Enter" || event.key === " ") {
+              event.preventDefault();
+              toggleFolder(folder.id);
+            }
+          }}
         >
           <button
             type="button"
@@ -1353,15 +1817,30 @@ export default function DirectoryPanel({ kind, onOpenJournal, onOpenActor }) {
                     "Collapse folder",
                   )
             }
-            onClick={() => toggleFolder(folder.id)}
+            onClick={(event) => {
+              event.stopPropagation();
+              toggleFolder(folder.id);
+            }}
           >
             {collapsed ? "▸" : "▾"}
           </button>
           <span className="directory-folder__icon" aria-hidden="true">
-            📁
+            <UiIcon name="folder" size={14} />
           </span>
           <span className="directory-folder__name">{folder.name}</span>
           <span className="directory-folder__count">{folderEntries.length}</span>
+          <button
+            type="button"
+            className="directory-folder__edit"
+            title={t("PF2E.Platform.Directory.EditFolder", "Edit folder")}
+            aria-label={t("PF2E.Platform.Directory.EditFolder", "Edit folder")}
+            onClick={(event) => {
+              event.stopPropagation();
+              setEditingFolder(folder);
+            }}
+          >
+            ✎
+          </button>
           <button
             type="button"
             className="directory-folder__add"
@@ -1379,7 +1858,10 @@ export default function DirectoryPanel({ kind, onOpenJournal, onOpenActor }) {
               ),
               { name: folder.name },
             )}
-            onClick={() => openCreate(folder.id)}
+            onClick={(event) => {
+              event.stopPropagation();
+              openCreate(folder.id);
+            }}
           >
             +
           </button>
@@ -1391,25 +1873,7 @@ export default function DirectoryPanel({ kind, onOpenJournal, onOpenActor }) {
                 {t("PF2E.Platform.Directory.FolderEmpty", "Folder is empty")}
               </div>
             ) : (
-              folderEntries.map((entry) => (
-                <EntryRow
-                  key={entry.id}
-                  kind={kind}
-                  entry={entry}
-                  t={t}
-                  onOpenJournal={onOpenJournal}
-                  onOpenActor={requestOpenActor}
-                  onActorContextMenu={openActorContextMenu}
-                  onSceneContextMenu={openSceneContextMenu}
-                  activeSceneId={activeSceneId}
-                  viewedSceneId={viewedSceneId}
-                  onActivateScene={activateScene}
-                  onConfigureScene={openSceneConfig}
-                  canConfigureScene={kind === "scenes" && activeRole === "gm"}
-                  canDragActor={actorEdit(entry)}
-                  canViewActorEntry={actorAccess(entry)}
-                />
-              ))
+              folderEntries.map((entry) => renderEntry(entry, folder.id))
             )}
           </div>
         ) : null}
@@ -1420,10 +1884,18 @@ export default function DirectoryPanel({ kind, onOpenJournal, onOpenActor }) {
   const visibleCount = filteredEntries.length;
 
   return (
-    <div className="directory-panel">
+    <div
+      className={
+        "directory-panel" +
+        (dropActive && kind === "actors" ? " directory-panel--drop-target" : "")
+      }
+      onDragOver={handleDirectoryDragOver}
+      onDragLeave={handleDirectoryDragLeave}
+      onDrop={handleDirectoryDrop}
+    >
       <div className="directory-panel__header">
         <span className="directory-panel__title">
-          <span aria-hidden="true">{config.icon}</span> {config.title}
+          <UiIcon name={config.icon} size={16} /> {config.title}
         </span>
         <span className="directory-panel__count">{visibleCount}</span>
       </div>
@@ -1441,7 +1913,7 @@ export default function DirectoryPanel({ kind, onOpenJournal, onOpenActor }) {
           className="ui-button"
           onClick={() => setFolderModalOpen(true)}
         >
-          {t("PF2E.Platform.Directory.CreateFolder", "📁 Create Folder")}
+          {t("PF2E.Platform.Directory.CreateFolder", "Create Folder")}
         </button>
       </div>
 
@@ -1460,64 +1932,30 @@ export default function DirectoryPanel({ kind, onOpenJournal, onOpenActor }) {
         </div>
       ) : null}
 
+      {dropActive && kind === "actors" ? (
+        <div className="directory-panel__drop-hint">
+          {t(
+            "PF2E.Platform.Directory.DropMonsterHint",
+            "Drop the Bestiary card to create an actor.",
+          )}
+        </div>
+      ) : null}
+
       <div className="directory-panel__tree">
         {folders.map(renderFolder)}
-
-        {unfiled.length > 0 || (folders.length === 0 && query === "") ? (
-          <section className="directory-folder directory-folder--unfiled">
-            <div className="directory-folder__header directory-folder__header--unfiled">
-              <span className="directory-folder__icon" aria-hidden="true">
-                🗂️
-              </span>
-              <span className="directory-folder__name">
-                {t("PF2E.Platform.Directory.Unfiled", "Unfiled")}
-              </span>
-              <span className="directory-folder__count">{unfiled.length}</span>
-              <button
-                type="button"
-                className="directory-folder__add"
-                title={t(
-                  "PF2E.Platform.Directory.CreateUnfiled",
-                  "Create unfiled",
-                )}
-                aria-label={t(
-                  "PF2E.Platform.Directory.CreateUnfiled",
-                  "Create unfiled",
-                )}
-                onClick={() => openCreate(null)}
-              >
-                +
-              </button>
-            </div>
-            <div className="directory-folder__body">
-              {unfiled.length === 0 ? (
-                <div className="directory-folder__empty">
-                  {config.emptyLabel}
-                </div>
-              ) : (
-                unfiled.map((entry) => (
-                  <EntryRow
-                    key={entry.id}
-                    kind={kind}
-                    entry={entry}
-                    t={t}
-                    onOpenJournal={onOpenJournal}
-                    onOpenActor={requestOpenActor}
-                    onActorContextMenu={openActorContextMenu}
-                    onSceneContextMenu={openSceneContextMenu}
-                    activeSceneId={activeSceneId}
-                    viewedSceneId={viewedSceneId}
-                    onActivateScene={activateScene}
-                    onConfigureScene={openSceneConfig}
-                    canConfigureScene={kind === "scenes" && activeRole === "gm"}
-                    canDragActor={actorEdit(entry)}
-                    canViewActorEntry={actorAccess(entry)}
-                  />
-                ))
-              )}
-            </div>
-          </section>
-        ) : null}
+        <div
+          className="directory-root-list"
+          onDragOver={handleRootDragOver}
+          onDrop={handleRootDrop}
+          onDragLeave={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget)) setDropIndicator(null);
+          }}
+        >
+          {unfiled.map((entry) => renderEntry(entry, null))}
+          {unfiled.length === 0 && folders.length === 0 && query === "" ? (
+            <div className="directory-panel__empty">{config.emptyLabel}</div>
+          ) : null}
+        </div>
 
         {query !== "" && visibleCount === 0 && folders.length === 0 ? (
           <div className="directory-panel__empty">
@@ -1528,10 +1966,18 @@ export default function DirectoryPanel({ kind, onOpenJournal, onOpenActor }) {
 
       {folderModalOpen ? (
         <FolderModal
-          kind={kind}
           t={t}
           onCancel={() => setFolderModalOpen(false)}
           onCreate={createFolder}
+        />
+      ) : null}
+
+      {editingFolder ? (
+        <FolderModal
+          folder={editingFolder}
+          t={t}
+          onCancel={() => setEditingFolder(null)}
+          onSave={saveFolder}
         />
       ) : null}
 
@@ -1557,6 +2003,14 @@ export default function DirectoryPanel({ kind, onOpenJournal, onOpenActor }) {
           }
           onSave={saveSceneConfig}
           onClose={() => setSceneConfig(null)}
+        />
+      ) : null}
+
+      {editingItem && kind === "items" ? (
+        <DirectoryItemModal
+          item={editingItem}
+          onClose={() => setEditingItem(null)}
+          onSave={saveDirectoryItem}
         />
       ) : null}
 
@@ -1591,7 +2045,7 @@ export default function DirectoryPanel({ kind, onOpenJournal, onOpenActor }) {
                 hidden={activeRole !== "gm"}
               >
                 <span className="context-menu__icon" aria-hidden="true">
-                  🔐
+                  <UiIcon name="lock" size={14} />
                 </span>
                 {t(
                   "PF2E.Platform.Directory.Ownership",
@@ -1627,7 +2081,7 @@ export default function DirectoryPanel({ kind, onOpenJournal, onOpenActor }) {
                 onClick={() => copyActor(activeMenuActor)}
               >
                 <span className="context-menu__icon" aria-hidden="true">
-                  📄
+                  <UiIcon name="file" size={14} />
                 </span>
                 {t("PF2E.Platform.Scene.Menu.Copy", "Duplicate")}
               </button>
@@ -1638,7 +2092,7 @@ export default function DirectoryPanel({ kind, onOpenJournal, onOpenActor }) {
                 onClick={() => deleteActor(activeMenuActor)}
               >
                 <span className="context-menu__icon" aria-hidden="true">
-                  🗑
+                  <UiIcon name="trash" size={14} />
                 </span>
                 {t("PF2E.Platform.Scene.Menu.Delete", "Delete")}
               </button>
@@ -1678,7 +2132,7 @@ export default function DirectoryPanel({ kind, onOpenJournal, onOpenActor }) {
                 hidden={activeRole !== "gm"}
               >
                 <span className="context-menu__icon" aria-hidden="true">
-                  👁
+                  <UiIcon name="eye" size={14} />
                 </span>
                 {t("PF2E.Platform.Scene.Menu.View", "View")}
               </button>
@@ -1739,7 +2193,7 @@ export default function DirectoryPanel({ kind, onOpenJournal, onOpenActor }) {
                 hidden={activeRole !== "gm"}
               >
                 <span className="context-menu__icon" aria-hidden="true">
-                  📄
+                  <UiIcon name="file" size={14} />
                 </span>
                 {t("PF2E.Platform.Scene.Menu.Copy", "Duplicate")}
               </button>
@@ -1751,7 +2205,7 @@ export default function DirectoryPanel({ kind, onOpenJournal, onOpenActor }) {
                 hidden={activeRole !== "gm"}
               >
                 <span className="context-menu__icon" aria-hidden="true">
-                  🗑
+                  <UiIcon name="trash" size={14} />
                 </span>
                 {t("PF2E.Platform.Scene.Menu.Delete", "Delete")}
               </button>

@@ -7,6 +7,7 @@
   ],
   "scripts": {
     "test:core": "npm run test --workspace=@pf2e/core",
+    "start:app": "node scripts/launcher.js",
     "start:server": "npm run start --workspace=@pf2e/server",
     "dev:client": "npm run dev --workspace=@pf2e/client",
     "build:data": "npm run build:data --workspace=@pf2e/server"

@@ -1,11 +1,14 @@
-import { Circle, Container, Graphics, Text, Ticker } from "pixi.js";
+import { Container, Graphics, Text, Ticker } from "pixi.js";
 
+import SurfacesAndAuras from "@pf2e/core/src/Core/Rules/surfaces-and-auras.js";
 import { pointInPolygon } from "./math.js";
+import { computeEffectRingPositions } from "./effect-ring-layout.js";
 import {
-  conditionIcon,
+  conditionGlyph,
   conditionMaxStage,
   conditionStage,
 } from "../ui/conditions.js";
+import { getLanguage } from "../ui/i18n.js";
 import { showToast } from "../ui/toast.js";
 
 const PLAYER_COLOR = 0x3f8cff;
@@ -32,6 +35,28 @@ function clamp01(value) {
 function asFiniteCoordinate(value) {
   const number = Number(value);
   return Number.isFinite(number) ? Math.trunc(number) : 0;
+}
+
+/** `#4caf70` / `4caf70` / `#0f0` -> Pixi colour number. */
+function colorToNumber(value, fallback) {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return value;
+  }
+  if (typeof value !== "string") {
+    return fallback;
+  }
+  const match = value.trim().match(/^#?([0-9a-f]{6}|[0-9a-f]{3})$/i);
+  if (!match) {
+    return fallback;
+  }
+  let hex = match[1];
+  if (hex.length === 3) {
+    hex = hex
+      .split("")
+      .map((character) => character + character)
+      .join("");
+  }
+  return parseInt(hex, 16);
 }
 
 /**
@@ -81,6 +106,26 @@ export class TokenLayer extends Container {
     /** Network bridge used by the circular condition badges (Step 5.8.1). */
     this.networkClient = null;
     /**
+     * Step 7.1: `{ [memberId]: [tokenId, ...] }` as broadcast by the room.
+     * The layer paints a reticle plus one colour pip per targeting player.
+     */
+    this.targetsByUser = {};
+    /** @type {Map<string, {id:string,name:string,color:string}>} member id -> profile */
+    this.targetUsers = new Map();
+    /**
+     * Step 7.4: translucent aura circles live under every token body. They are
+     * repainted only on discrete events (movement / roster / effect changes).
+     */
+    // Must be a Graphics, not a Container: `_paintAuras` draws directly into
+    // this object with `clear()/circle()/fill()/stroke()`.
+    this.auraLayer = new Graphics();
+    this.auraLayer.label = "auras";
+    this.auraLayer.eventMode = "none";
+    this.addChildAt(this.auraLayer, 0);
+    /** Latest `evaluateSceneAuras` result for consumers (sheet/chat). */
+    this.auraState = { activeAuras: [], membershipsByTokenId: {} };
+    this.onAurasChange = null;
+    /**
      * Floating combat text renders above fog/light. The main shell reparents
      * this container to the top of the world; keeping a local copy here means
      * the layer also works in isolation (tests, embedded scenes).
@@ -97,6 +142,7 @@ export class TokenLayer extends Container {
       this._placeToken(token);
       this._paintToken(token);
     }
+    this.refreshAuras();
   }
 
   // ------------------------------------------------------------- actor data
@@ -126,6 +172,7 @@ export class TokenLayer extends Container {
         this._paintActorToken(token);
       }
     }
+    this.refreshAuras();
   }
 
   /** Merge one actor payload (focused `room:update-actor` broadcast). */
@@ -139,6 +186,7 @@ export class TokenLayer extends Container {
         this._paintActorToken(token);
       }
     }
+    this.refreshAuras();
   }
 
   /** Store the latest authoritative combat state and repaint actor tokens. */
@@ -153,6 +201,7 @@ export class TokenLayer extends Container {
         this._paintActorToken(token);
       }
     }
+    this.refreshAuras();
   }
 
   _combatantForActor(actorId) {
@@ -168,6 +217,200 @@ export class TokenLayer extends Container {
       }
     }
     return null;
+  }
+
+  // ------------------------------------------------------------- auras (7.4)
+
+  _tokenActor(token) {
+    if (!token) {
+      return null;
+    }
+    if (token.actorData && typeof token.actorData === "object") {
+      return token.actorData;
+    }
+    const actorId =
+      token.actorId ||
+      (token.sceneToken && token.sceneToken.actorId) ||
+      (token.combatantData && token.combatantData.actorId) ||
+      null;
+    if (!actorId) {
+      return null;
+    }
+    return this.actors.get(actorId) || null;
+  }
+
+  _tokenDisposition(token, actor) {
+    if (token.combatantData && token.combatantData.alliance === "enemy") {
+      return -1;
+    }
+    if (token.combatantData && token.combatantData.alliance === "player") {
+      return 1;
+    }
+    if (actor && actor.actorType === "npc") {
+      return -1;
+    }
+    return 1;
+  }
+
+  _tokenWidthSquares(token, actor) {
+    const explicit = Number(token.widthSquares);
+    if (Number.isFinite(explicit) && explicit > 0) {
+      return Math.trunc(explicit);
+    }
+    const size = String(
+      (actor && actor.system && actor.system.traits && actor.system.traits.size
+        ? actor.system.traits.size.value
+        : null) ||
+        (token.combatantData && token.combatantData.size) ||
+        "med",
+    ).toLowerCase();
+    return SurfacesAndAuras.SIZE_TO_SQUARES[size] || 1;
+  }
+
+  _tokenElevation(token, actor) {
+    const explicit = Number(token.elevation);
+    if (Number.isFinite(explicit)) {
+      return explicit;
+    }
+    const authored =
+      actor && actor.system && actor.system.attributes
+        ? Number(actor.system.attributes.elevation)
+        : Number.NaN;
+    return Number.isFinite(authored) ? authored : 0;
+  }
+
+  /** Movement/aura snapshot for one token (used by the ruler and hazards). */
+  movementInfoFor(token) {
+    if (!token) {
+      return null;
+    }
+    const actor = this._tokenActor(token);
+    return {
+      id: token.actorTokenId || token.combatantId || null,
+      actorId:
+        (actor && actor.id) ||
+        token.actorId ||
+        (token.combatantData && token.combatantData.actorId) ||
+        null,
+      name:
+        (actor && actor.name) ||
+        (token.combatantData && token.combatantData.name) ||
+        (token.sceneToken && token.sceneToken.name) ||
+        token.combatantId ||
+        "",
+      gridX: token.gridX,
+      gridY: token.gridY,
+      widthSquares: this._tokenWidthSquares(token, actor),
+      elevation: this._tokenElevation(token, actor),
+      actor: actor,
+    };
+  }
+
+  /** Info for the ruler: primary selected token, or null. */
+  getSelectedTokenInfo() {
+    const id =
+      this.selectedId ||
+      (this.selectedIds && this.selectedIds.size > 0
+        ? Array.from(this.selectedIds)[0]
+        : null);
+    if (!id) {
+      return null;
+    }
+    return this.movementInfoFor(this.tokens.get(id) || null);
+  }
+
+  _auraSnapshot() {
+    const tokens = [];
+    const tokenActorIds = {};
+    for (const [id, token] of this.tokens) {
+      const actor = this._tokenActor(token);
+      const actorId = actor && actor.id ? actor.id : null;
+      tokenActorIds[id] = actorId;
+      tokens.push({
+        id: id,
+        gridX: token.gridX,
+        gridY: token.gridY,
+        widthSquares: this._tokenWidthSquares(token, actor),
+        elevation: this._tokenElevation(token, actor),
+        disposition: this._tokenDisposition(token, actor),
+        actor: actor,
+        name:
+          (actor && actor.name) ||
+          (token.combatantData && token.combatantData.name) ||
+          id,
+      });
+    }
+    return { tokens: tokens, tokenActorIds: tokenActorIds };
+  }
+
+  /**
+   * Step 7.4: recompute aura coverage. Call this only on discrete events:
+   * a token drop, roster/scene sync, or actor effect change. Never from the
+   * Pixi ticker.
+   */
+  refreshAuras() {
+    const snapshot = this._auraSnapshot();
+    const result = SurfacesAndAuras.evaluateSceneAuras({
+      tokens: snapshot.tokens,
+      gridSize: this.cellSize,
+    });
+    this.auraState = {
+      activeAuras: result.activeAuras,
+      membershipsByTokenId: result.membershipsByTokenId,
+      tokenActorIds: snapshot.tokenActorIds,
+    };
+    this._paintAuras();
+    if (typeof this.onAurasChange === "function") {
+      try {
+        this.onAurasChange(this.auraState);
+      } catch (error) {
+        // A listener failure must never break token rendering.
+      }
+    }
+    return this.auraState;
+  }
+
+  getAuraState() {
+    return this.auraState;
+  }
+
+  _auraColor(token) {
+    const actor = this._tokenActor(token);
+    if (this._tokenDisposition(token, actor) < 0) {
+      return ENEMY_COLOR;
+    }
+    return actor && actor.actorType === "npc" ? ENEMY_COLOR : PLAYER_COLOR;
+  }
+
+  _paintAuras() {
+    const g = this.auraLayer;
+    if (!g) {
+      return;
+    }
+    g.clear();
+    const pixelsPerFoot = this.cellSize / 5;
+    for (const aura of this.auraState.activeAuras || []) {
+      const source = this.tokens.get(aura.sourceTokenId);
+      if (!source) {
+        continue;
+      }
+      const appearance = aura.appearance || {};
+      const color = colorToNumber(
+        appearance.color || appearance.borderColor || appearance.fill,
+        this._auraColor(source),
+      );
+      const radiusPixels = Math.max(
+        this.cellSize / 2,
+        (Number(aura.radius) || 0) * pixelsPerFoot,
+      );
+      g.circle(source.x, source.y, radiusPixels)
+        .fill({ color: color, alpha: 0.06 })
+        .stroke({
+          color: color,
+          width: Math.max(1.5, this.cellSize * 0.025),
+          alpha: 0.38,
+        });
+    }
   }
 
   /**
@@ -243,6 +486,88 @@ export class TokenLayer extends Container {
     return label;
   }
 
+  /**
+   * Step 8.3: compact elevation plate ("▲ 15 фт." / "▼ -10 фт."). It is
+   * presentation-only, so it never takes pointer events and sits above the
+   * condition ring, away from the HP bar.
+   */
+  _createElevationBadge() {
+    const badge = new Container();
+    badge.label = "token-elevation";
+    badge.eventMode = "none";
+    badge.interactiveChildren = false;
+
+    const background = new Graphics();
+    const label = new Text({
+      text: "",
+      style: {
+        fill: 0xfff3d6,
+        fontSize: 11,
+        fontWeight: "700",
+        fontFamily: "system-ui, sans-serif",
+      },
+    });
+    label.anchor.set(0.5);
+    label.eventMode = "none";
+
+    badge.addChild(background, label);
+    badge.background = background;
+    badge.labelText = label;
+    badge.visible = false;
+    return badge;
+  }
+
+  _paintElevationBadge(token) {
+    const badge = token && token.elevationBadge;
+    if (!badge) {
+      return;
+    }
+    const elevation = Math.trunc(Number(token.elevation) || 0);
+    if (elevation === 0) {
+      badge.visible = false;
+      return;
+    }
+
+    const radius = this.cellSize * 0.38;
+    const iconSize = Math.max(
+      12,
+      Math.min(22, Math.round(this.cellSize * 0.18)),
+    );
+    const feet = getLanguage() === "en" ? "ft." : "фт.";
+    const text = (elevation > 0 ? "▲ " : "▼ ") + elevation + " " + feet;
+
+    const label = badge.labelText;
+    label.text = text;
+    label.style.fontSize = Math.max(9, Math.min(13, Math.round(this.cellSize * 0.17)));
+
+    const height = Math.max(14, Math.round(this.cellSize * 0.2));
+    const width = Math.max(
+      height,
+      Math.ceil(label.width + Math.max(8, this.cellSize * 0.14)),
+    );
+    badge.background
+      .clear()
+      .roundRect(-width / 2, -height / 2, width, height, 4)
+      .fill({ color: 0x11151d, alpha: 0.92 })
+      .roundRect(-width / 2, -height / 2, width, height, 4)
+      .stroke({
+        color: elevation > 0 ? 0x8ecae6 : 0xe09f6a,
+        width: 1,
+        alpha: 0.9,
+      });
+
+    // Above the token and above every condition ring, never over the HP bar.
+    const ringRadius = Math.max(
+      radius,
+      Number(token.effectRingRadius) || 0,
+    );
+    badge.position.set(
+      0,
+      -(ringRadius + iconSize / 2 + height / 2 + 8),
+    );
+    badge.visible = true;
+  }
+
   // --------------------------------------------------------------- creation
 
   _createCombatantToken(combatant) {
@@ -255,16 +580,25 @@ export class TokenLayer extends Container {
     body.circle(0, 0, radius).stroke({ color: 0x0b0e14, width: 2, alpha: 0.9 });
 
     const label = this._label(radius, combatant.name);
+    const reticle = new Graphics();
+    reticle.label = "token-reticle";
+    const elevationBadge = this._createElevationBadge();
     const effects = new Container();
     effects.label = "token-effects";
+    effects.eventMode = "none";
+    effects.interactiveChildren = false;
 
-    container.addChild(body, label, effects);
+    container.addChild(body, reticle, label, elevationBadge, effects);
     container.body = body;
+    container.reticle = reticle;
     container.labelText = label;
+    container.elevationBadge = elevationBadge;
     container.effectsLayer = effects;
     container.kind = "combatant";
     container.combatantId = combatant.id;
     container.combatantData = combatant;
+    container.elevation = 0;
+    container.hidden = false;
 
     this.addChild(container);
     this.tokens.set(combatant.id, container);
@@ -279,14 +613,21 @@ export class TokenLayer extends Container {
     const radius = this.cellSize * 0.38;
     const body = new Graphics();
     const label = this._label(radius, sceneToken.name || sceneToken.actorId);
+    const reticle = new Graphics();
+    reticle.label = "token-reticle";
     const hpBar = new Graphics();
+    const elevationBadge = this._createElevationBadge();
     const effects = new Container();
     effects.label = "token-effects";
+    effects.eventMode = "none";
+    effects.interactiveChildren = false;
 
-    container.addChild(body, label, hpBar, effects);
+    container.addChild(body, reticle, label, hpBar, elevationBadge, effects);
     container.body = body;
+    container.reticle = reticle;
     container.labelText = label;
     container.hpBar = hpBar;
+    container.elevationBadge = elevationBadge;
     container.effectsLayer = effects;
     container.kind = "actor";
     container.combatantId = sceneToken.id;
@@ -296,6 +637,8 @@ export class TokenLayer extends Container {
     container.sceneToken = sceneToken;
     container.gridX = asFiniteCoordinate(sceneToken.gridX);
     container.gridY = asFiniteCoordinate(sceneToken.gridY);
+    container.elevation = Math.trunc(Number(sceneToken.elevation) || 0);
+    container.hidden = Boolean(sceneToken.hidden);
 
     this.addChild(container);
     this.tokens.set(sceneToken.id, container);
@@ -335,6 +678,8 @@ export class TokenLayer extends Container {
     }
 
     this._paintEffects(token);
+    this._paintElevationBadge(token);
+    this._paintReticle(token);
     token.baseAlpha = combatant.defeated ? 0.55 : 1;
     this._applyVisionToToken(token.combatantId, token);
   }
@@ -383,6 +728,8 @@ export class TokenLayer extends Container {
 
     this._paintHpBar(token, hp, radius);
     this._paintEffects(token);
+    this._paintElevationBadge(token);
+    this._paintReticle(token);
     token.baseAlpha = defeated ? 0.55 : 1;
     this._applyVisionToToken(token.combatantId, token);
   }
@@ -436,52 +783,58 @@ export class TokenLayer extends Container {
   }
 
   /**
-   * Step 5.8.1: circular condition badges.
+   * Step 8.3: circular condition badges.
    *
-   * Icons start at the upper-right edge and run counter-clockwise. When the
-   * first circle is full, the angle keeps advancing while the radius shrinks,
-   * producing a spiral toward the token centre.
+   * Positions come from `computeEffectRingPositions`: the first icon starts at
+   * the upper-left corner (-135°) and runs clockwise, and overflow rings expand
+   * outward without overlapping the token centre. Every badge is purely
+   * decorative: `eventMode = "none"` + `interactiveChildren = false` guarantee
+   * that LMB selects/drags the token and RMB always reaches the Token HUD.
    */
   _paintEffects(token) {
     const layer = token.effectsLayer;
     if (!layer) {
       return;
     }
+    layer.eventMode = "none";
+    layer.interactiveChildren = false;
     for (const child of layer.removeChildren()) {
       child.destroy({ children: true });
     }
 
     const rows = this._conditionRows(token);
     if (rows.length === 0) {
+      token.effectRingRadius = 0;
       return;
     }
 
     const radius = this.cellSize * 0.38;
-    const iconSize = Math.max(12, Math.min(22, Math.round(this.cellSize * 0.18)));
-    const outerRadius = radius * 0.82;
-    const innerRadius = radius * 0.24;
-    const capacity = Math.max(
-      6,
-      Math.floor((Math.PI * 2 * outerRadius) / (iconSize + 3)),
+    const iconSize = Math.max(
+      12,
+      Math.min(22, Math.round(this.cellSize * 0.18)),
     );
-    const totalRings = Math.max(1, Math.ceil(rows.length / capacity));
-    const radialStep =
-      totalRings > 1 ? (outerRadius - innerRadius) / (totalRings - 1) : 0;
-    const angleStep = (Math.PI * 2) / capacity;
+    const positions = computeEffectRingPositions({
+      count: rows.length,
+      tokenRadius: radius,
+      iconSize: iconSize,
+      gap: 3,
+    });
+    token.effectRingRadius = positions.length
+      ? positions[positions.length - 1].radius
+      : 0;
 
     rows.forEach((row, index) => {
-      // Screen coordinates: negative angles go up/right → up → left, i.e.
-      // counter-clockwise from the upper-right corner.
-      const angle = -Math.PI / 4 - index * angleStep;
-      const ring = Math.floor(index / capacity);
-      const distance = Math.max(innerRadius, outerRadius - ring * radialStep);
-      const x = Math.cos(angle) * distance;
-      const y = Math.sin(angle) * distance;
+      const position = positions[index];
+      if (!position) {
+        return;
+      }
       const stage = conditionStage(row);
 
       const icon = new Container();
-      icon.position.set(x, y);
+      icon.position.set(position.x, position.y);
       icon.label = "condition:" + row.value;
+      icon.eventMode = "none";
+      icon.interactiveChildren = false;
 
       const background = new Graphics();
       background
@@ -493,12 +846,10 @@ export class TokenLayer extends Container {
           width: Math.max(1, Math.round(iconSize * 0.07)),
           alpha: 0.9,
         });
-      background.eventMode = "static";
-      background.cursor = "pointer";
-      background.hitArea = new Circle(0, 0, iconSize / 2 + 1);
+      background.eventMode = "none";
 
       const glyph = new Text({
-        text: conditionIcon(row.value),
+        text: conditionGlyph(row.value),
         style: {
           fill: 0xffffff,
           fontSize: Math.round(iconSize * 0.64),
@@ -515,12 +866,15 @@ export class TokenLayer extends Container {
       if (stage > 0) {
         const badge = new Container();
         badge.position.set(iconSize * 0.34, iconSize * 0.34);
+        badge.eventMode = "none";
+        badge.interactiveChildren = false;
         const badgeBackground = new Graphics();
         badgeBackground
           .circle(0, 0, iconSize * 0.28)
           .fill({ color: 0x0b0e14, alpha: 0.96 })
           .circle(0, 0, iconSize * 0.28)
           .stroke({ color: 0xffd166, width: 1, alpha: 0.8 });
+        badgeBackground.eventMode = "none";
         const badgeText = new Text({
           text: String(stage),
           style: {
@@ -535,35 +889,6 @@ export class TokenLayer extends Container {
         badge.addChild(badgeBackground, badgeText);
         icon.addChild(badge);
       }
-
-      background.on("pointerdown", (event) => {
-        // The icon owns this click: do not let the stage start a token drag or
-        // the viewport start a camera pan.
-        if (event && typeof event.stopPropagation === "function") {
-          event.stopPropagation();
-        }
-        const native = event && event.nativeEvent;
-        if (native) {
-          if (typeof native.preventDefault === "function") {
-            native.preventDefault();
-          }
-          if (typeof native.stopPropagation === "function") {
-            native.stopPropagation();
-          }
-        }
-        const button = Number(
-          event && event.button !== undefined
-            ? event.button
-            : native && native.button !== undefined
-              ? native.button
-              : 0,
-        );
-        this._changeConditionStage(
-          token,
-          row.value,
-          button === 2 ? -1 : 1,
-        );
-      });
 
       layer.addChild(icon);
     });
@@ -813,27 +1138,49 @@ export class TokenLayer extends Container {
   }
 
   /**
-   * Apply the latest line-of-sight state (Step 5.2) together with the fog of
-   * war rules (Step 5.3).
+   * Apply the latest line-of-sight state (Step 5.2/8.1) together with the fog
+   * of war rules (Step 5.3).
    *
    * `state = null` means "no token has an active LOS polygon". Without fog the
    * old behaviour is kept (everything visible). With fog enabled a player only
    * sees tokens that are inside the current polygon, therefore every other
    * token is hidden. A GM without a selection sees everything; while emulating
    * a selected token's vision the same LOS rule applies to foreign tokens.
+   *
+   * Step 8.1 extends the state with an explicit `visibilityByTokenId` map
+   * produced by `TokenVision.checkTokenVisibility`. When present it wins over
+   * the polygon test so multiple owned tokens can reveal different areas.
    */
   applyVisionState(state) {
     const polygon =
       state && Array.isArray(state.polygon) && state.polygon.length >= 3
         ? state.polygon
         : null;
-    this.visionState = polygon
-      ? {
-          origin: state.origin || null,
-          polygon: polygon,
-          gmVision: Boolean(state.gmVision),
-        }
-      : null;
+    const polygons = Array.isArray(state?.polygons)
+      ? state.polygons.filter(
+          (entry) => Array.isArray(entry) && entry.length >= 3,
+        )
+      : [];
+    const hasVisibilityMap = Boolean(
+      state &&
+        state.visibilityByTokenId &&
+        typeof state.visibilityByTokenId === "object",
+    );
+    if (polygon || polygons.length > 0 || hasVisibilityMap || state?.revealAll) {
+      this.visionState = {
+        origin: state.origin || null,
+        polygon: polygon,
+        polygons: polygons.length > 0 ? polygons : polygon ? [polygon] : [],
+        gmVision: Boolean(state.gmVision),
+        revealAll: Boolean(state.revealAll),
+        dimHidden: Boolean(state.dimHidden),
+        visibilityByTokenId: hasVisibilityMap
+          ? state.visibilityByTokenId
+          : null,
+      };
+    } else {
+      this.visionState = null;
+    }
     for (const [id, token] of this.tokens) {
       this._applyVisionToToken(id, token);
     }
@@ -848,17 +1195,40 @@ export class TokenLayer extends Container {
       state && state.polygon
         ? pointInPolygon({ x: token.x, y: token.y }, state.polygon)
         : false;
+    const hasVisibilityMap = Boolean(
+      state && state.visibilityByTokenId,
+    );
+    const explicitVisibility =
+      state &&
+      state.visibilityByTokenId &&
+      Object.prototype.hasOwnProperty.call(state.visibilityByTokenId, id)
+        ? state.visibilityByTokenId[id]
+        : null;
 
-    if (isSelected) {
+    token.visionAlpha = 1;
+
+    if (hasVisibilityMap) {
+      // Step 8.1: per-token visibility across every owned observer. A GM
+      // remains authoritative and always sees the map, with GM-hidden tokens
+      // drawn translucent instead of disappearing. Missing entries fail
+      // closed for players so a just-added token cannot flash into view.
+      token.visionVisible = isGM
+        ? true
+        : Boolean(explicitVisibility && explicitVisibility.visible);
+      if (isGM && state.dimHidden && this._isHiddenToken(token)) {
+        token.visionAlpha = 0.5;
+      }
+    } else if (isSelected) {
       token.visionVisible = true;
       token.visionAlpha = 1;
     } else if (isGM) {
       // GM without a selection (or with the explicit GM-vision toggle) sees
       // everybody. When emulating a selected token's sight, foreign tokens
       // outside its LOS are hidden exactly like they are for a player.
-      const revealAll = !state || Boolean(state.gmVision);
+      const revealAll = !state || Boolean(state.revealAll) || Boolean(state.gmVision);
       token.visionVisible = revealAll ? true : inside;
-      token.visionAlpha = 1;
+      token.visionAlpha =
+        state && state.dimHidden && this._isHiddenToken(token) ? 0.5 : 1;
     } else if (this.fogEnabled) {
       // Fog of war: explored history is not enough. A foreign token is visible
       // only while it stands inside the current active LOS polygon.
@@ -871,7 +1241,30 @@ export class TokenLayer extends Container {
       token.visionVisible = inside;
       token.visionAlpha = 1;
     }
+
+    // Step 8.3: the "eye" flag is authoritative. Players never see a hidden
+    // token; the GM always sees it, but at 50 % opacity.
+    if (this._isHiddenToken(token)) {
+      if (isGM) {
+        token.visionVisible = true;
+        token.visionAlpha = 0.5;
+      } else {
+        token.visionVisible = false;
+        token.visionAlpha = 1;
+      }
+    }
+
     this._applyTokenPresentation(token);
+  }
+
+  /** GM-hidden token flag (scene token or actor record). */
+  _isHiddenToken(token) {
+    return Boolean(
+      token?.hidden ||
+        token?.sceneToken?.hidden ||
+        token?.actorToken?.hidden ||
+        token?.actorData?.hidden,
+    );
   }
 
   /** Combine the paint alpha (defeated) with the vision alpha/visibility. */
@@ -888,12 +1281,102 @@ export class TokenLayer extends Container {
     if (typeof this.onSelectionChange === "function") {
       this.onSelectionChange(this.selectedId);
     }
+    // Step 8.3: React consumers (Top-Right Effects HUD) mirror the canvas
+    // selection without re-rendering the React root from inside Pixi.
+    if (typeof window !== "undefined" && typeof CustomEvent === "function") {
+      window.dispatchEvent(
+        new CustomEvent("pf2e:token-selection-change", {
+          detail: { selectedIds: Array.from(this.selectedIds) },
+        }),
+      );
+    }
+  }
+
+  // ------------------------------------------------- elevation & visibility (8.3)
+
+  /** Current elevation in feet for a token id / container. */
+  getTokenElevation(target) {
+    const token = this._resolveTokenTarget(target);
+    return token ? Math.trunc(Number(token.elevation) || 0) : 0;
+  }
+
+  /** True when the token is hidden from players (GM still sees it at alpha 0.5). */
+  isTokenHidden(target) {
+    const token = this._resolveTokenTarget(target);
+    return token ? this._isHiddenToken(token) : false;
+  }
+
+  /**
+   * Set the flying/standing elevation of a token. Pixi repaints immediately,
+   * auras are recomputed, and the scene is scheduled for persistence.
+   */
+  setTokenElevation(target, elevation) {
+    const token = this._resolveTokenTarget(target);
+    if (!token) {
+      return null;
+    }
+    const value = Math.trunc(Number(elevation));
+    const normalized = Number.isFinite(value) ? value : 0;
+    token.elevation = normalized;
+    if (token.sceneToken) {
+      token.sceneToken.elevation = normalized;
+    }
+    if (token.actorToken) {
+      token.actorToken.elevation = normalized;
+    }
+    this._paintElevationBadge(token);
+    this.refreshAuras();
+    this._notifySceneChanged();
+    return normalized;
+  }
+
+  /**
+   * Hide a token from players. The GM keeps seeing it semi-transparent, while
+   * players lose it immediately once the vision layer rebuilds.
+   */
+  setTokenHidden(target, hidden) {
+    const token = this._resolveTokenTarget(target);
+    if (!token) {
+      return null;
+    }
+    const next = Boolean(hidden);
+    token.hidden = next;
+    if (token.sceneToken) {
+      token.sceneToken.hidden = next;
+    }
+    if (token.actorToken) {
+      token.actorToken.hidden = next;
+    }
+    this._applyVisionToToken(token.combatantId, token);
+    this._notifySceneChanged();
+    return next;
+  }
+
+  toggleTokenHidden(target) {
+    const token = this._resolveTokenTarget(target);
+    if (!token) {
+      return null;
+    }
+    return this.setTokenHidden(token, !this._isHiddenToken(token));
+  }
+
+  _notifySceneChanged() {
+    if (typeof window === "undefined" || typeof CustomEvent !== "function") {
+      return;
+    }
+    window.dispatchEvent(new CustomEvent("pf2e:scene-canvas-changed"));
   }
 
   _updateAppearance(token, combatant) {
     token.combatantData = combatant;
     token.gridX = combatant.x;
     token.gridY = combatant.y;
+    if (combatant.elevation !== undefined) {
+      token.elevation = Math.trunc(Number(combatant.elevation) || 0);
+    }
+    if (combatant.hidden !== undefined) {
+      token.hidden = Boolean(combatant.hidden);
+    }
     if (token === this.dragToken) {
       // Keep the pointer-held position while a drag is in progress.
       this._paintCombatantToken(token);
@@ -930,6 +1413,7 @@ export class TokenLayer extends Container {
         this._paintActorToken(token);
       }
     }
+    this.refreshAuras();
   }
 
   /**
@@ -960,6 +1444,8 @@ export class TokenLayer extends Container {
       token.sceneToken = entry;
       token.actorToken = entry;
       token.actorId = entry.actorId;
+      token.elevation = Math.trunc(Number(entry.elevation) || 0);
+      token.hidden = Boolean(entry.hidden);
       token.gridX = asFiniteCoordinate(entry.gridX);
       token.gridY = asFiniteCoordinate(entry.gridY);
       if (token !== this.dragToken) {
@@ -975,6 +1461,132 @@ export class TokenLayer extends Container {
         this.selectedIds.delete(id);
       }
     }
+    this.refreshAuras();
+  }
+
+  // ------------------------------------------------------------- targeting
+
+  /**
+   * Step 7.1: replace the room target map and repaint every reticle. The
+   * canvas repaint happens directly on the Pixi tokens, never through React.
+   */
+  setTargets(targetsByUser) {
+    this.targetsByUser =
+      targetsByUser && typeof targetsByUser === "object" ? targetsByUser : {};
+    for (const token of this.tokens.values()) {
+      this._paintReticle(token);
+    }
+    return this.targetsByUser;
+  }
+
+  /** Update one member's target list optimistically. */
+  applyTargetsForUser(memberId, tokenIds) {
+    if (typeof memberId !== "string" || memberId === "") {
+      return this.targetsByUser;
+    }
+    const next = { ...this.targetsByUser };
+    if (Array.isArray(tokenIds) && tokenIds.length > 0) {
+      next[memberId] = tokenIds.slice();
+    } else {
+      delete next[memberId];
+    }
+    return this.setTargets(next);
+  }
+
+  /** Roster colours for the target pips (member id -> profile). */
+  setTargetUsers(users) {
+    const next = new Map();
+    for (const user of Array.isArray(users) ? users : []) {
+      if (!user || typeof user.id !== "string") {
+        continue;
+      }
+      next.set(user.id, {
+        id: user.id,
+        name: user.name || user.id,
+        color: user.color || "#f2c94c",
+      });
+    }
+    this.targetUsers = next;
+    for (const token of this.tokens.values()) {
+      this._paintReticle(token);
+    }
+    return this.targetUsers;
+  }
+
+  /** Player profiles currently holding this token as a target. */
+  targetingUsersForToken(tokenId) {
+    if (typeof tokenId !== "string") {
+      return [];
+    }
+    const result = [];
+    for (const [memberId, ids] of Object.entries(this.targetsByUser || {})) {
+      if (!Array.isArray(ids) || ids.indexOf(tokenId) === -1) {
+        continue;
+      }
+      result.push(
+        this.targetUsers.get(memberId) || {
+          id: memberId,
+          name: memberId,
+          color: "#f2c94c",
+        },
+      );
+    }
+    return result;
+  }
+
+  /**
+   * Tactical targeting reticle: four corner brackets plus one coloured pip per
+   * player targeting the token. Drawn on its own Graphics so body repaints
+   * (HP/selection/vision) never erase it.
+   */
+  _paintReticle(token) {
+    const reticle = token.reticle;
+    if (!reticle) {
+      return;
+    }
+    reticle.clear();
+
+    const tokenId = token.actorTokenId || token.combatantId;
+    const users = this.targetingUsersForToken(tokenId);
+    if (users.length === 0) {
+      return;
+    }
+
+    const radius = this.cellSize * 0.38 + Math.max(7, this.cellSize * 0.1);
+    const arm = Math.max(6, this.cellSize * 0.16);
+    const strokeWidth = Math.max(2, this.cellSize * 0.035);
+    const primary = colorToNumber(users[0].color, 0xff4d4d);
+
+    // Corner brackets. A corner at (sx, sy) opens toward the token centre.
+    const corners = [
+      [-1, -1, 1, 1],
+      [1, -1, -1, 1],
+      [-1, 1, 1, -1],
+      [1, 1, -1, -1],
+    ];
+    for (const [sx, sy, dx, dy] of corners) {
+      const cx = sx * radius;
+      const cy = sy * radius;
+      reticle
+        .moveTo(cx, cy + dy * arm)
+        .lineTo(cx, cy)
+        .lineTo(cx + dx * arm, cy)
+        .stroke({ color: primary, width: strokeWidth, alpha: 0.95 });
+    }
+
+    // One pip per targeting player, centred above the reticle.
+    const pipRadius = Math.max(2.5, this.cellSize * 0.045);
+    const gap = pipRadius * 2.6;
+    const rowWidth = (users.length - 1) * gap;
+    users.forEach((user, index) => {
+      const x = -rowWidth / 2 + index * gap;
+      const y = -radius - pipRadius * 2.2;
+      reticle
+        .circle(x, y, pipRadius)
+        .fill({ color: colorToNumber(user.color, 0xffffff), alpha: 1 })
+        .circle(x, y, pipRadius)
+        .stroke({ color: 0x0b0e14, width: 1, alpha: 0.9 });
+    });
   }
 
   // ------------------------------------------------------------ hit testing
@@ -1122,6 +1734,7 @@ export class TokenLayer extends Container {
     this.dragToken = null;
     this.dragOrigin = null;
     this._notifySelectionChange();
+    this.refreshAuras();
     return ids;
   }
 
@@ -1139,6 +1752,8 @@ export class TokenLayer extends Container {
           actorId: token.actorId,
           gridX: Number.isFinite(token.gridX) ? token.gridX : 0,
           gridY: Number.isFinite(token.gridY) ? token.gridY : 0,
+          elevation: Math.trunc(Number(token.elevation) || 0),
+          hidden: Boolean(token.hidden),
         });
         continue;
       }
@@ -1146,6 +1761,8 @@ export class TokenLayer extends Container {
         combatantId: token.combatantId,
         gridX: Number.isFinite(token.gridX) ? token.gridX : 0,
         gridY: Number.isFinite(token.gridY) ? token.gridY : 0,
+        elevation: Math.trunc(Number(token.elevation) || 0),
+        hidden: Boolean(token.hidden),
       });
     }
     return result;
@@ -1177,6 +1794,15 @@ export class TokenLayer extends Container {
       }
       token.gridX = position.gridX;
       token.gridY = position.gridY;
+      if (position.elevation !== undefined) {
+        token.elevation = Math.trunc(Number(position.elevation) || 0);
+        if (token.combatantData) {
+          token.combatantData.elevation = token.elevation;
+        }
+      }
+      if (position.hidden !== undefined) {
+        token.hidden = Boolean(position.hidden);
+      }
       if (token.combatantData) {
         token.combatantData.x = position.gridX;
         token.combatantData.y = position.gridY;
@@ -1184,7 +1810,10 @@ export class TokenLayer extends Container {
       if (token !== this.dragToken) {
         this._placeToken(token);
       }
+      this._paintElevationBadge(token);
+      this._applyVisionToToken(token.combatantId, token);
     }
+    this.refreshAuras();
   }
 
   // ------------------------------------------------------------------ drag
@@ -1311,6 +1940,9 @@ export class TokenLayer extends Container {
       token.combatantData.x = col;
       token.combatantData.y = row;
     }
+    // Step 7.4: a completed step is the only movement moment that recomputes
+    // aura coverage (never the Pixi ticker).
+    this.refreshAuras();
     return { token: token, col: col, row: row };
   }
 
@@ -1329,5 +1961,6 @@ export class TokenLayer extends Container {
     }
     this.tokens.clear();
     this._notifySelectionChange();
+    this.refreshAuras();
   }
 }

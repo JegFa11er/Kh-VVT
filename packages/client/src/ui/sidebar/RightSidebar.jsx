@@ -5,9 +5,11 @@ import ChatPanel from "../ChatPanel.jsx";
 import ErrorBoundary from "../ErrorBoundary.jsx";
 import CharacterSheet from "../windows/CharacterSheet.jsx";
 import JournalSheet from "../windows/JournalSheet.jsx";
+import NpcSheet from "../windows/NpcSheet.jsx";
 import { OPEN_ACTOR_SHEET_EVENT } from "../overlays/dialog-service.js";
 import { canViewActor } from "../permissions.js";
 import { useStore } from "../StoreContext.jsx";
+import UiIcon from "../icons/UiIcon.jsx";
 import { showToast } from "../toast.js";
 import ChatToasts from "./ChatToasts.jsx";
 import CombatTracker from "./CombatTracker.jsx";
@@ -159,6 +161,19 @@ export default function RightSidebar({ onOpenCompendium }) {
     }
   };
 
+  // Phase 9.2: NPCs and hazards use the compact Bestiary statblock, while player
+  // characters keep the full CharacterSheet. Both share the ownership matrix.
+  const openActorEntry = openActorId
+    ? (directories?.actors?.entries || []).find(
+        (entry) => entry.id === openActorId,
+      ) || null
+    : null;
+  const openActorIsNpc =
+    openActorEntry &&
+    ["npc", "hazard"].includes(
+      String(openActorEntry.actorType || openActorEntry.type || "").toLowerCase(),
+    );
+
   return (
     <>
       <aside
@@ -206,7 +221,7 @@ export default function RightSidebar({ onOpenCompendium }) {
                 aria-pressed={!collapsed && activeTab === tab.id}
                 onClick={() => selectTab(tab.id)}
               >
-                <span aria-hidden="true">{tab.icon}</span>
+                <UiIcon name={tab.icon} size={18} />
               </button>
             );
           })}
@@ -228,7 +243,7 @@ export default function RightSidebar({ onOpenCompendium }) {
             }
             onClick={() => setCollapsed((current) => !current)}
           >
-            <span aria-hidden="true">{collapsed ? "◀" : "▶"}</span>
+            <UiIcon name={collapsed ? "chevron-left" : "chevron-right"} size={16} />
           </button>
         </nav>
       </aside>
@@ -251,10 +266,14 @@ export default function RightSidebar({ onOpenCompendium }) {
       ) : null}
 
       {openActorId ? (
-        <CharacterSheet
-          actorId={openActorId}
-          onClose={() => setOpenActorId(null)}
-        />
+        openActorIsNpc ? (
+          <NpcSheet actorId={openActorId} onClose={() => setOpenActorId(null)} />
+        ) : (
+          <CharacterSheet
+            actorId={openActorId}
+            onClose={() => setOpenActorId(null)}
+          />
+        )
       ) : null}
     </>
   );

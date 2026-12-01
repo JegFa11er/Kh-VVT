@@ -3,8 +3,10 @@ import test from "node:test";
 
 import {
   HOTBAR_SLOT_KEYS,
+  MACRO_TYPES,
   buildMacroChatMessage,
   createMacro,
+  executeMacro,
   hotbarStorageKey,
   isTypingTarget,
   loadHotbar,
@@ -200,4 +202,97 @@ test("localStorage helpers degrade gracefully without a browser", function () {
   // Node has no `window`; both calls must be safe no-ops.
   assert.deepEqual(loadHotbar("pf2e.hotbar.v1:test"), {});
   assert.equal(saveHotbar("pf2e.hotbar.v1:test", { 1: { name: "Тест" } }), false);
+});
+
+test("normalizeMacro keeps script macros alongside roll macros", function () {
+  assert.equal(MACRO_TYPES.SCRIPT, "script");
+
+  const script = normalizeMacro({
+    type: "script",
+    name: "  Ночное освещение ",
+    icon: " 🌙 ",
+    code: "api.toast('night');",
+  });
+  assert.equal(script.type, "script");
+  assert.equal(script.name, "Ночное освещение");
+  assert.equal(script.icon, "🌙");
+  assert.equal(script.code, "api.toast('night');");
+  assert.equal(script.text, "Ночное освещение");
+  // Script macros never produce a chat-message payload.
+  assert.equal(buildMacroChatMessage(script), null);
+
+  const unnamed = normalizeMacro({ type: "script", code: "return 1;" });
+  assert.equal(unnamed.name, "Скрипт");
+  assert.equal(unnamed.code, "return 1;");
+
+  assert.equal(normalizeMacro({ type: "script" }), null);
+  assert.equal(normalizeMacro({ type: "script", code: "   " }), null);
+
+  // Roll macros keep the exact persisted shape (no `code` key).
+  const roll = normalizeMacro({
+    type: "skill",
+    name: "Атлетика",
+    text: "/r 1d20+6 Атлетика",
+  });
+  assert.equal(Object.prototype.hasOwnProperty.call(roll, "code"), false);
+});
+
+test("executeMacro runs script macros and reports failures as toasts", async function () {
+  const chat = [];
+  const updates = [];
+  const toasts = [];
+  const networkClient = {
+    sendChatMessage(data) {
+      chat.push(data);
+      return Promise.resolve({ ok: true });
+    },
+    updateActor(actorId, data) {
+      updates.push({ actorId, data });
+      return Promise.resolve({ ok: true });
+    },
+  };
+  const apiContext = {
+    directories: {
+      actors: {
+        entries: [
+          {
+            id: "pc-1",
+            name: "Валериос",
+            actorType: "character",
+            system: { attributes: { hp: { value: 2, max: 10, temp: 0 } } },
+          },
+        ],
+      },
+    },
+    role: "gm",
+    myUserId: "gm-1",
+    showToast(message, options) {
+      toasts.push({ message, options });
+    },
+  };
+
+  const ok = await executeMacro(
+    networkClient,
+    {
+      type: "script",
+      name: "Тест",
+      code: "api.chat('hi'); await api.actors.setHp('pc-1', 99);",
+    },
+    { apiContext },
+  );
+  assert.equal(ok.ok, true);
+  assert.deepEqual(chat[0], { text: "hi", visibility: "public" });
+  assert.equal(updates[0].data.system.attributes.hp.value, 10);
+
+  const failed = await executeMacro(
+    networkClient,
+    { type: "script", name: "Плохой", code: "throw new Error('bad macro');" },
+    { apiContext },
+  );
+  assert.equal(failed.ok, false);
+  assert.equal(failed.error, "bad macro");
+  assert.equal(toasts.length, 1);
+  assert.match(toasts[0].message, /Плохой/);
+  assert.match(toasts[0].message, /bad macro/);
+  assert.equal(toasts[0].options.kind, "error");
 });

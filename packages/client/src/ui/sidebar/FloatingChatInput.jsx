@@ -3,6 +3,7 @@ import { useState } from "react";
 import { VISIBILITIES } from "../ChatPanel.jsx";
 import { formatMessage, useTranslation } from "../i18n.js";
 import { useStore } from "../StoreContext.jsx";
+import UiIcon from "../icons/UiIcon.jsx";
 
 const DEFAULT_DICE = "1d20";
 
@@ -111,7 +112,7 @@ export default function FloatingChatInput({ onExpand }) {
         )}
         onClick={roll}
       >
-        🎲
+        <UiIcon name="d20" size={16} />
       </button>
 
       <button

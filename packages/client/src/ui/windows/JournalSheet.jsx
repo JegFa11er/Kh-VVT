@@ -3,7 +3,29 @@ import { createPortal } from "react-dom";
 
 import { promptText } from "../overlays/dialog-service.js";
 import { useStore } from "../StoreContext.jsx";
+import UiIcon from "../icons/UiIcon.jsx";
+import useWindowShade from "./useWindowShade.js";
+import { useTranslation } from "../i18n.js";
+import EnrichedText from "../EnrichedText.jsx";
 import RichTextEditor from "../RichTextEditor.jsx";
+
+/** Strip the editor HTML while preserving paragraph/line breaks for preview. */
+function previewTextFromHtml(value) {
+  return String(value || "")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/p>/gi, "\n")
+    .replace(/<\/li>/gi, "\n")
+    .replace(/<li[^>]*>/gi, "• ")
+    .replace(/<[^>]*>/g, "")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
 
 /**
  * Standalone Journal window (Step 4.5).
@@ -14,7 +36,9 @@ import RichTextEditor from "../RichTextEditor.jsx";
  * the `document.execCommand` toolbar.
  */
 export default function JournalSheet({ journalId, onClose }) {
+  const { shaded, toggleShade, headerDoubleClickProps, headerDragProps } = useWindowShade();
   const { directories, networkClient } = useStore();
+  const { t } = useTranslation();
   const journal = useMemo(() => {
     const journals =
       directories && directories.journals ? directories.journals.entries : [];
@@ -38,11 +62,18 @@ export default function JournalSheet({ journalId, onClose }) {
   const [dragIndex, setDragIndex] = useState(null);
   const [saveState, setSaveState] = useState("");
   const [pendingNewPageCount, setPendingNewPageCount] = useState(null);
+  const [preview, setPreview] = useState(false);
+  const [previewSource, setPreviewSource] = useState("");
   const editorRef = useRef(null);
 
   const activePage =
     pages.find((page) => page.id === activePageId) ||
     (pages.length > 0 ? pages[0] : null);
+
+  // Keep the enriched preview in sync with the page and the live editor.
+  useEffect(() => {
+    setPreviewSource(activePage ? activePage.content || "" : "");
+  }, [activePage ? activePage.id : null, activePage ? activePage.content : null]);
 
   // Keep the selection valid when pages appear/disappear.
   useEffect(() => {
@@ -141,7 +172,7 @@ export default function JournalSheet({ journalId, onClose }) {
       <div className="modal-backdrop" role="presentation">
         <div className="modal-window" role="dialog" aria-modal="true">
           <header className="modal-window__header">
-            <h2 className="modal-window__title">📖 Журнал не найден</h2>
+            <h2 className="modal-window__title"><UiIcon name="book" size={16} /> Журнал не найден</h2>
           </header>
           <div className="modal-window__body">
             Запись могла быть удалена или ещё не синхронизирована.
@@ -160,18 +191,27 @@ export default function JournalSheet({ journalId, onClose }) {
   return createPortal(
     <div className="modal-backdrop journal-backdrop" role="presentation">
       <section
-        className="ui-window journal-window"
+        className={"ui-window journal-window" + (shaded ? " is-window-shaded window--shaded" : "")}
         role="dialog"
         aria-modal="true"
         aria-labelledby="journal-window-title"
       >
-        <header className="ui-window__header">
+        <header className="ui-window__header" {...headerDragProps} {...headerDoubleClickProps}>
           <div className="ui-window__title" id="journal-window-title">
             <span className="ui-window__icon" aria-hidden="true">
-              📖
+              <UiIcon name="book" size={15} />
             </span>
             {journal.name}
           </div>
+          <button
+            type="button"
+            className="ui-window__shade"
+            onClick={toggleShade}
+            title={shaded ? "Развернуть окно" : "Свернуть окно"}
+            aria-label={shaded ? "Развернуть окно" : "Свернуть окно"}
+          >
+            <UiIcon name={shaded ? "chevron-down" : "chevron-up"} size={14} />
+          </button>
           <button
             type="button"
             className="ui-window__close"
@@ -242,13 +282,39 @@ export default function JournalSheet({ journalId, onClose }) {
 
           <div className="journal-editor">
             {activePage ? (
-              <RichTextEditor
-                editorRef={editorRef}
-                initialValue={activePage.content || ""}
-                showSaveButton
-                onSave={savePage}
-                ariaLabel="Содержимое страницы"
-              />
+              <>
+                <div className="journal-editor__modes">
+                  <button
+                    type="button"
+                    className={
+                      "journal-editor__mode" +
+                      (preview ? " journal-editor__mode--active" : "")
+                    }
+                    aria-pressed={preview}
+                    onClick={() => setPreview((current) => !current)}
+                  >
+                    <UiIcon name="eye" size={14} />{" "}
+                    {t("PF2E.Platform.Enricher.Preview", "Preview")}
+                  </button>
+                </div>
+                <RichTextEditor
+                  editorRef={editorRef}
+                  initialValue={activePage.content || ""}
+                  onChange={setPreviewSource}
+                  showSaveButton
+                  onSave={savePage}
+                  ariaLabel="Содержимое страницы"
+                />
+                {preview ? (
+                  <div className="journal-preview">
+                    <EnrichedText
+                      text={previewTextFromHtml(
+                        previewSource || activePage.content || "",
+                      )}
+                    />
+                  </div>
+                ) : null}
+              </>
             ) : (
               <div className="journal-editor__empty">
                 Выберите страницу или добавьте новую.

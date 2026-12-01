@@ -1,22 +1,32 @@
 import { Container, Graphics } from "pixi.js";
 
-import { computePolygon, pointInPolygon } from "./math.js";
+import {
+  DEFAULT_SIGHT_RADIUS_PX,
+  computeObserverVision,
+  evaluateTokenVisibility,
+  getTokenActor,
+  normalizeDarknessLevel,
+  selectObserverTokens,
+} from "./token-visibility.js";
+import { pointInPolygon } from "./math.js";
 
 /** Default PF2e "unlimited" sight range in world pixels (100 ft on a 100px grid). */
-export const DEFAULT_VISION_RADIUS = 2000;
+export const DEFAULT_VISION_RADIUS = DEFAULT_SIGHT_RADIUS_PX;
 
 /**
- * Line-of-sight engine (Step 5.2).
+ * Line-of-sight engine (Step 5.2 / 8.1).
  *
- * When a token is selected in `token → select` the layer builds its vision
- * polygon with the raycast shadow caster (`computePolygon(origin, r, walls,
- * "vision")`). Every other token whose center falls outside that polygon is
- * hidden; tokens inside stay visible. A GM with `gm-vision` enabled keeps
- * seeing the whole map, with out-of-sight tokens dimmed instead of hidden.
+ * The layer builds one raycast polygon per observer token:
+ *   - a player observes from every token whose actor grants Observer (2) or
+ *     Owner (3) ownership;
+ *   - a GM observes the whole map until a token is selected, then previews
+ *     that token's individual sight;
+ *   - the union of every polygon feeds the current-vision fog mask and the
+ *     explored history, while `checkTokenVisibility` drives per-token hiding.
  *
- * The layer owns no gameplay state: it reads the selected token from
- * `TokenLayer`, the walls from `WallLayer` and pushes the result back through
- * `TokenLayer.applyVisionState()`.
+ * The layer owns no gameplay state: it reads tokens from `TokenLayer`, walls
+ * from `WallLayer`, lights from `LightLayer` and pushes results back through
+ * `TokenLayer.applyVisionState()` and `FogLayer.updateVision()`.
  */
 export class VisionLayer extends Container {
   constructor(app, viewport, grid, options = {}) {
@@ -47,14 +57,23 @@ export class VisionLayer extends Container {
      * @type {"gm"|"player"}
      */
     this.viewerRole = options.viewerRole === "gm" ? "gm" : "player";
+    /** Persistent profile id of the current viewer (fog partition key). */
+    this.viewerUserId =
+      typeof options.userId === "string" && options.userId !== ""
+        ? options.userId
+        : null;
 
     this.outline = new Graphics();
     this.outline.label = "vision:outline";
     this.outline.eventMode = "none";
     this.addChild(this.outline);
 
-    /** Latest polygon for the selected token (array of `{x, y}`). */
+    /** Latest polygon for the first observer (backwards-compatible). */
     this.polygon = null;
+    /** Every observer polygon rendered this refresh (union). */
+    this.polygons = [];
+    /** Debug/UI detail for each observer: radius, senses, illumination. */
+    this.observerEntries = [];
     // NOTE: do not name this `origin`: Pixi's Container owns an `origin`
     // transform point whose setter expects an ObservablePoint.
     this.visionOrigin = null;
@@ -92,15 +111,31 @@ export class VisionLayer extends Container {
 
   /** Switch between GM and player vision rules without reloading the scene. */
   setViewerRole(role) {
-    const next = role === "gm" ? "gm" : "player";
-    if (next === this.viewerRole) {
-      return;
-    }
-    this.viewerRole = next;
+    this.setViewerIdentity({ userId: this.viewerUserId, role: role });
+  }
+
+  /**
+   * Set both the role and the persistent profile id. The profile id partitions
+   * the player's explored fog so two users owning the same actor do not share
+   * a reveal history.
+   */
+  setViewerIdentity(identity) {
+    const options = identity || {};
+    const nextRole = options.role === "gm" ? "gm" : "player";
+    const nextUserId =
+      typeof options.userId === "string" && options.userId !== ""
+        ? options.userId
+        : null;
+    const changed =
+      nextRole !== this.viewerRole || nextUserId !== this.viewerUserId;
+    this.viewerRole = nextRole;
+    this.viewerUserId = nextUserId;
     if (this.tokenLayer) {
-      this.tokenLayer.setGMViewer(next === "gm");
+      this.tokenLayer.setGMViewer(nextRole === "gm");
     }
-    this.refresh();
+    if (changed) {
+      this.refresh();
+    }
   }
 
   get isGM() {
@@ -117,7 +152,7 @@ export class VisionLayer extends Container {
     this.refresh();
   }
 
-  /** Debug/verification outline of the current vision polygon. */
+  /** Debug/verification outline of the current vision polygons. */
   setShowOutline(enabled) {
     this.showOutline = Boolean(enabled);
     this._renderOutline();
@@ -130,55 +165,161 @@ export class VisionLayer extends Container {
     return [];
   }
 
-  /** Polygon for the currently selected token, or null. */
+  _lightList() {
+    return this.lightLayer && Array.isArray(this.lightLayer.sources)
+      ? this.lightLayer.sources
+      : [];
+  }
+
+  _darknessLevel() {
+    return normalizeDarknessLevel(this.lightLayer?.darknessLevel);
+  }
+
+  _gridSize() {
+    return (
+      Number(this.grid?.gridSize) ||
+      Number(this.tokenLayer?.cellSize) ||
+      100
+    );
+  }
+
+  _actorForToken(token) {
+    return getTokenActor(token, this.tokenLayer ? this.tokenLayer.actors : null);
+  }
+
+  /** Fog partition: players share their own party exploration, GM actor key. */
+  _viewerFogKey() {
+    return "viewer:" + (this.viewerUserId || "anonymous");
+  }
+
+  _allVisibleMap(tokens) {
+    const map = {};
+    for (const token of tokens) {
+      if (token && typeof token.combatantId === "string") {
+        map[token.combatantId] = {
+          visible: true,
+          illumination: "gm",
+          concealedByDimLight: false,
+        };
+      }
+    }
+    return map;
+  }
+
+  /**
+   * Rebuild every observer polygon and the per-token visibility map.
+   *
+   * @returns {Array<{x:number,y:number}>|null} the first observer's polygon
+   */
   refresh() {
+    const tokens = this.tokenLayer
+      ? Array.from(this.tokenLayer.tokens.values())
+      : [];
     const selectedId = this.tokenLayer ? this.tokenLayer.selectedId : null;
-    const token =
+    const selectedToken =
       selectedId && this.tokenLayer
         ? this.tokenLayer.tokens.get(selectedId) || null
         : null;
-    const actorKey = token ? this._actorKeyFor(token) : null;
-
+    const gm = this.isGM;
     // GM vision (Foundry parity): no selection reveals the whole map (fog and
     // darkness hidden); selecting a token switches to that token's LOS.
-    this._syncViewerPresentation(Boolean(token), actorKey);
+    const revealAll = gm && !selectedToken;
+    const fogKey = gm
+      ? selectedToken
+        ? this._actorKeyFor(selectedToken)
+        : null
+      : this._viewerFogKey();
+
+    this._syncViewerPresentation(revealAll, fogKey);
 
     if (!this.tokenLayer) {
       return null;
     }
-    if (!this.enabled || !token) {
+    if (!this.enabled) {
       this.polygon = null;
+      this.polygons = [];
+      this.observerEntries = [];
       this.visionOrigin = null;
       this.tokenLayer.applyVisionState(null);
       if (this.fogLayer) {
-        this.fogLayer.updateVision(null, actorKey);
+        this.fogLayer.updateVision(null, fogKey);
       }
       this._renderOutline();
       return null;
     }
 
-    const origin = { x: token.x, y: token.y };
-    const polygon = computePolygon(
-      origin,
-      this.radius,
-      this._wallList(),
-      "vision",
-    );
-
-    this.polygon = polygon;
-    this.visionOrigin = origin;
-    this.tokenLayer.applyVisionState({
-      origin: origin,
-      polygon: polygon,
-      gmVision: this.gmVision,
+    const walls = this._wallList();
+    const lights = this._lightList();
+    const darknessLevel = this._darknessLevel();
+    const gridSize = this._gridSize();
+    const observers = selectObserverTokens({
+      tokens: tokens,
+      actors: this.tokenLayer.actors,
+      userId: this.viewerUserId,
+      role: this.viewerRole,
+      selectedTokenId: selectedId,
     });
-    // Step 5.3/5.4: the same polygon is the "currently visible" fog mask and is
-    // stamped into the selected actor's persistent exploration texture.
+
+    const entries = observers.map((token) =>
+      computeObserverVision({
+        token: token,
+        actor: this._actorForToken(token),
+        walls: walls,
+        lights: lights,
+        darknessLevel: darknessLevel,
+        gridSize: gridSize,
+        baseRadius: this.radius,
+      }),
+    );
+    const polygons = entries
+      .map((entry) => entry.polygon)
+      .filter((polygon) => Array.isArray(polygon) && polygon.length >= 3);
+
+    this.observerEntries = entries;
+    this.polygons = polygons;
+    this.polygon = polygons.length > 0 ? polygons[0] : null;
+    this.visionOrigin = entries.length > 0 ? entries[0].origin : null;
+
+    let visibilityByTokenId;
+    if (gm) {
+      // The GM always sees every token; `dimHidden` paints GM-hidden tokens
+      // translucent. A selected token only changes the fog preview.
+      visibilityByTokenId = this._allVisibleMap(tokens);
+    } else {
+      visibilityByTokenId = evaluateTokenVisibility({
+        tokens: tokens,
+        observers: observers,
+        actors: this.tokenLayer.actors,
+        walls: walls,
+        lights: lights,
+        darknessLevel: darknessLevel,
+        gridSize: gridSize,
+      }).visibilityByTokenId;
+    }
+
+    this.tokenLayer.applyVisionState({
+      polygon: this.polygon,
+      polygons: polygons,
+      visibilityByTokenId: visibilityByTokenId,
+      gmVision: this.gmVision,
+      revealAll: revealAll,
+      dimHidden: gm,
+    });
+
+    // Step 5.3/8.1: every observed polygon is the "currently visible" fog mask
+    // and is stamped into the persistent exploration texture.
     if (this.fogLayer) {
-      this.fogLayer.updateVision(polygon, actorKey);
+      if (revealAll) {
+        this.fogLayer.updateVision(null, null);
+      } else {
+        this.fogLayer.updateVision(
+          polygons.length > 0 ? polygons : null,
+          fogKey,
+        );
+      }
     }
     this._renderOutline();
-    return polygon;
+    return this.polygon;
   }
 
   /** Actor/token id that owns the fog exploration for a token. */
@@ -202,29 +343,27 @@ export class VisionLayer extends Container {
    * Hide the fog and darkness for a GM browsing without a selection, and turn
    * them back on for players or when a token's vision is being emulated.
    */
-  _syncViewerPresentation(hasToken, actorKey) {
-    const gm = this.isGM;
-    const showFog = !gm || hasToken;
+  _syncViewerPresentation(revealAll, fogKey) {
     if (this.fogLayer) {
-      this.fogLayer.setVisible(showFog);
-      if (hasToken) {
-        this.fogLayer.setActiveActor(actorKey);
+      this.fogLayer.setVisible(!revealAll);
+      if (!revealAll && fogKey) {
+        this.fogLayer.setActiveActor(fogKey);
       }
     }
     if (this.lightLayer && typeof this.lightLayer.setRevealAll === "function") {
-      this.lightLayer.setRevealAll(gm && !hasToken);
+      this.lightLayer.setRevealAll(revealAll);
     }
   }
 
   /**
-   * Is a world point inside the current vision polygon? With no selection the
-   * whole scene counts as visible (nothing is hidden).
+   * Is a world point inside the union of the current vision polygons? With a
+   * GM reveal-all state the whole scene counts as visible.
    */
   contains(point) {
-    if (!this.polygon) {
-      return true;
+    if (this.polygons.length === 0) {
+      return this.isGM;
     }
-    return pointInPolygon(point, this.polygon);
+    return this.polygons.some((polygon) => pointInPolygon(point, polygon));
   }
 
   _renderOutline() {
@@ -233,20 +372,25 @@ export class VisionLayer extends Container {
       return;
     }
     graphics.clear();
-    if (!this.showOutline || !this.polygon || this.polygon.length < 3) {
+    if (!this.showOutline || this.polygons.length === 0) {
       return;
     }
-    const flat = [];
-    for (const point of this.polygon) {
-      flat.push(point.x, point.y);
+    for (const polygon of this.polygons) {
+      const flat = [];
+      for (const point of polygon) {
+        flat.push(point.x, point.y);
+      }
+      graphics
+        .poly(flat)
+        .fill({ color: 0x66d9ff, alpha: 0.05 })
+        .stroke({ color: 0x66d9ff, width: 1.5, alpha: 0.55 });
     }
-    graphics.poly(flat)
-      .fill({ color: 0x66d9ff, alpha: 0.05 })
-      .stroke({ color: 0x66d9ff, width: 1.5, alpha: 0.55 });
   }
 
   clear() {
     this.polygon = null;
+    this.polygons = [];
+    this.observerEntries = [];
     this.visionOrigin = null;
     if (this.tokenLayer) {
       this.tokenLayer.applyVisionState(null);

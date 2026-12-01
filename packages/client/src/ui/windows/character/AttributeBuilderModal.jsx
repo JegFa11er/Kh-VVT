@@ -11,25 +11,30 @@ import {
   sanitizeAbilityBuild,
   signed,
 } from "./character-data.js";
+import { formatMessage, useTranslation } from "../../i18n.js";
 import { ModalShell } from "./CharacterModals.jsx";
+import UiIcon from "../../icons/UiIcon.jsx";
 
 const BUILD_SOURCES = [
   {
     key: "ancestry",
     category: "ancestries",
     label: "Родословная",
+    labelKey: "PF2E.Platform.Sheet.Ancestry",
     icon: "🧬",
   },
   {
     key: "background",
     category: "backgrounds",
     label: "Предыстория",
+    labelKey: "PF2E.Platform.Sheet.Background",
     icon: "📜",
   },
   {
     key: "class",
     category: "classes",
     label: "Класс",
+    labelKey: "PF2E.Platform.Sheet.Class",
     icon: "🛡️",
   },
 ];
@@ -108,6 +113,7 @@ export default function AttributeBuilderModal({
   onSave,
   onClose,
 }) {
+  const { t } = useTranslation();
   const details = system?.details || {};
   const level = Math.max(1, Number(details.level?.value) || 1);
   const [sources, setSources] = useState(() => {
@@ -405,7 +411,10 @@ export default function AttributeBuilderModal({
       .filter((slot) => slot.length === 1)
       .map((slot) => slot[0]);
     const detail = details[sourceMeta.key];
-    const sourceName = detail?.name || detail?.value || "не выбрано";
+    const sourceName =
+      detail?.name ||
+      detail?.value ||
+      t("PF2E.Platform.Sheet.NotSelected", "not selected");
     const hasData =
       source.boosts.length > 0 ||
       source.flaws.length > 0 ||
@@ -419,11 +428,13 @@ export default function AttributeBuilderModal({
               {sourceMeta.icon}
             </span>
             <span>
-              <strong>{sourceMeta.label}</strong>
+              <strong>{t(sourceMeta.labelKey, sourceMeta.label)}</strong>
               <em>{sourceName}</em>
             </span>
             <span className="pf2e-builder__remaining">
-              {source.keyAbility.length > 0 ? "ключевой" : "—"}
+              {source.keyAbility.length > 0
+                ? t("PF2E.Platform.Sheet.KeyLabel", "key")
+                : "—"}
             </span>
           </div>
           {ABILITIES.map((ability) => {
@@ -438,8 +449,20 @@ export default function AttributeBuilderModal({
                       "pf2e-builder__boost pf2e-builder__boost--key" +
                       (isSelected ? " is-selected" : "")
                     }
-                    title={"Ключевой атрибут: " + ability.label}
-                    aria-label={"Ключевой атрибут: " + ability.label}
+                    title={formatMessage(
+                      t(
+                        "PF2E.Platform.Sheet.KeyAbilityTitle",
+                        "Key ability: {name}",
+                      ),
+                      { name: t(ability.labelKey, ability.label) },
+                    )}
+                    aria-label={formatMessage(
+                      t(
+                        "PF2E.Platform.Sheet.KeyAbilityTitle",
+                        "Key ability: {name}",
+                      ),
+                      { name: t(ability.labelKey, ability.label) },
+                    )}
                     aria-pressed={isSelected}
                     disabled={manual}
                     onClick={() => toggleClassAbility(ability.key)}
@@ -451,7 +474,12 @@ export default function AttributeBuilderModal({
             );
           })}
           {!hasData ? (
-            <p className="pf2e-builder__missing">Документ класса не загружен.</p>
+            <p className="pf2e-builder__missing">
+              {t(
+                "PF2E.Platform.Sheet.ClassDocMissing",
+                "The class document is not loaded.",
+              )}
+            </p>
           ) : null}
         </div>
       );
@@ -464,10 +492,16 @@ export default function AttributeBuilderModal({
             {sourceMeta.icon}
           </span>
           <span>
-            <strong>{sourceMeta.label}</strong>
+            <strong>{t(sourceMeta.labelKey, sourceMeta.label)}</strong>
             <em>{sourceName}</em>
           </span>
-          <span className="pf2e-builder__remaining" title="Свободные повышения">
+          <span
+            className="pf2e-builder__remaining"
+            title={t(
+              "PF2E.Platform.Sheet.FreeBoostsTitle",
+              "Free ability boosts",
+            )}
+          >
             {freeSlots.length > 0 ? freeSlots.length - freeSelected + "↑" : "—"}
           </span>
         </div>
@@ -506,9 +540,20 @@ export default function AttributeBuilderModal({
                     (isFixedFlaw ? " is-fixed" : "")
                   }
                   title={
-                    "Недостаток: " + ability.label + (isFixedFlaw ? " (фиксированный)" : "")
+                    formatMessage(
+                      t("PF2E.Platform.Sheet.FlawTitle", "Flaw: {name}"),
+                      { name: t(ability.labelKey, ability.label) },
+                    ) +
+                    (isFixedFlaw
+                      ? " (" +
+                        t("PF2E.Platform.Sheet.Fixed", "fixed") +
+                        ")"
+                      : "")
                   }
-                  aria-label={"Недостаток: " + ability.label}
+                  aria-label={formatMessage(
+                    t("PF2E.Platform.Sheet.FlawTitle", "Flaw: {name}"),
+                    { name: t(ability.labelKey, ability.label) },
+                  )}
                   aria-pressed={isFlawSelected}
                   disabled={!canFlaw || isFixedFlaw}
                   onClick={() => toggleFlaw(ability.key)}
@@ -525,9 +570,18 @@ export default function AttributeBuilderModal({
                     (isFixed ? " is-fixed" : "")
                   }
                   title={
-                    "Повышение: " + ability.label + (isFixed ? " (фиксированное)" : "")
+                    formatMessage(
+                      t("PF2E.Platform.Sheet.BoostTitle", "Ability boost: {name}"),
+                      { name: t(ability.labelKey, ability.label) },
+                    ) +
+                    (isFixed
+                      ? " (" + t("PF2E.Platform.Sheet.FixedF", "fixed") + ")"
+                      : "")
                   }
-                  aria-label={"Повышение: " + ability.label}
+                  aria-label={formatMessage(
+                    t("PF2E.Platform.Sheet.BoostTitle", "Ability boost: {name}"),
+                    { name: t(ability.labelKey, ability.label) },
+                  )}
                   aria-pressed={isBoostSelected}
                   disabled={!canBoost || isFixed}
                   onClick={() => toggleBoost(sourceMeta.key, ability.key)}
@@ -540,7 +594,10 @@ export default function AttributeBuilderModal({
         })}
         {!hasData ? (
           <p className="pf2e-builder__missing">
-            Выберите источник на вкладке «Основа» или дождитесь загрузки документа.
+            {t(
+              "PF2E.Platform.Sheet.ChooseSource",
+              "Choose a source in the Main tab or wait for the document to load.",
+            )}
           </p>
         ) : null}
       </div>
@@ -549,17 +606,17 @@ export default function AttributeBuilderModal({
 
   return (
     <ModalShell
-      title="Построение характеристик"
+      title={t("PF2E.Platform.Sheet.BuilderTitle", "Ability Builder")}
       icon="💪"
       onClose={onClose}
       wide
       footer={
         <>
           <button type="button" className="ui-button" onClick={onClose}>
-            Отмена
+            {t("PF2E.Platform.Sheet.Cancel", "Cancel")}
           </button>
           <button type="button" className="ui-button ui-button--primary" onClick={commit}>
-            Применить
+            {t("PF2E.Platform.Sheet.Apply", "Apply")}
           </button>
         </>
       }
@@ -567,11 +624,17 @@ export default function AttributeBuilderModal({
       <div className={"pf2e-builder" + (manual ? " pf2e-builder--manual" : "")}>
         <div className="pf2e-builder__toolbar">
           <div>
-            <strong>Повышения и недостатки</strong>
+            <strong>
+              {t(
+                "PF2E.Platform.Sheet.BoostsAndFlaws",
+                "Ability Boosts and Flaws",
+              )}
+            </strong>
             <p>
-              Сетка повышений основана на выбранных родословной, предыстории и
-              классе. На 1, 5, 10, 15 и 20 уровнях доступны четыре свободных
-              повышения.
+              {t(
+                "PF2E.Platform.Sheet.BuilderHint",
+                "The boost grid is based on the selected ancestry, background and class. Four free boosts are available at levels 1, 5, 10, 15 and 20.",
+              )}
             </p>
           </div>
           <label className="pf2e-builder__manual-toggle">
@@ -580,20 +643,30 @@ export default function AttributeBuilderModal({
               checked={manual}
               onChange={(event) => toggleManual(event.target.checked)}
             />
-            Ручной ввод
+            {t("PF2E.Platform.Sheet.ManualInput", "Manual input")}
           </label>
         </div>
 
         {loading ? (
-          <div className="pf2e-builder__loading">Загрузка документов источников…</div>
+          <div className="pf2e-builder__loading">
+            {t(
+              "PF2E.Platform.Sheet.LoadingSourceDocs",
+              "Loading source documents…",
+            )}
+          </div>
         ) : null}
 
         <div className="pf2e-builder__grid">
           <div className="pf2e-builder__head">
-            <span className="pf2e-builder__head-label">Источник</span>
+            <span className="pf2e-builder__head-label">
+              {t("PF2E.Platform.Sheet.Source", "Source")}
+            </span>
             {ABILITIES.map((ability) => (
-              <span key={ability.key} title={ability.label}>
-                {ability.abbr}
+              <span
+                key={ability.key}
+                title={t(ability.labelKey, ability.label)}
+              >
+                {t(ability.abbrKey, ability.abbr)}
               </span>
             ))}
           </div>
@@ -614,13 +687,29 @@ export default function AttributeBuilderModal({
               >
                 <div className="pf2e-builder__row-label">
                   <span className="pf2e-builder__row-icon" aria-hidden="true">
-                    {locked ? "🔒" : "★"}
+                    <UiIcon name={locked ? "lock" : "check"} size={14} />
                   </span>
                   <span>
-                    <strong>{rowLevel} уровень</strong>
-                    <em>свободные повышения</em>
+                    <strong>
+                      {formatMessage(
+                        t("PF2E.Platform.Sheet.LevelRow", "Level {level}"),
+                        { level: rowLevel },
+                      )}
+                    </strong>
+                    <em>
+                      {t(
+                        "PF2E.Platform.Sheet.FreeBoostsShort",
+                        "free boosts",
+                      )}
+                    </em>
                   </span>
-                  <span className="pf2e-builder__remaining" title="Осталось повышений">
+                  <span
+                    className="pf2e-builder__remaining"
+                    title={t(
+                      "PF2E.Platform.Sheet.RemainingBoosts",
+                      "Remaining boosts",
+                    )}
+                  >
                     {locked ? "—" : 4 - row.length + "↑"}
                   </span>
                 </div>
@@ -635,10 +724,34 @@ export default function AttributeBuilderModal({
                         }
                         title={
                           locked
-                            ? "Доступно с " + rowLevel + " уровня"
-                            : "Повышение на " + rowLevel + " уровне: " + ability.label
+                            ? formatMessage(
+                                t(
+                                  "PF2E.Platform.Sheet.AvailableFrom",
+                                  "Available from level {level}",
+                                ),
+                                { level: rowLevel },
+                              )
+                            : formatMessage(
+                                t(
+                                  "PF2E.Platform.Sheet.BoostAtLevel",
+                                  "Ability boost at level {level}: {name}",
+                                ),
+                                {
+                                  level: rowLevel,
+                                  name: t(ability.labelKey, ability.label),
+                                },
+                              )
                         }
-                        aria-label={"Повышение на " + rowLevel + " уровне: " + ability.label}
+                        aria-label={formatMessage(
+                          t(
+                            "PF2E.Platform.Sheet.BoostAtLevel",
+                            "Ability boost at level {level}: {name}",
+                          ),
+                          {
+                            level: rowLevel,
+                            name: t(ability.labelKey, ability.label),
+                          },
+                        )}
                         aria-pressed={isSelected}
                         disabled={locked || manual || (!isSelected && row.length >= 4)}
                         onClick={() => toggleLevelBoost(rowLevel, ability.key)}
@@ -658,8 +771,20 @@ export default function AttributeBuilderModal({
                 Σ
               </span>
               <span>
-                <strong>Итоговые модификаторы</strong>
-                <em>{manual ? "ручной ввод" : "из сетки повышений"}</em>
+                <strong>
+                  {t(
+                    "PF2E.Platform.Sheet.FinalModifiers",
+                    "Final Modifiers",
+                  )}
+                </strong>
+                <em>
+                  {manual
+                    ? t("PF2E.Platform.Sheet.ManualEntry", "manual entry")
+                    : t(
+                        "PF2E.Platform.Sheet.FromGrid",
+                        "from the boost grid",
+                      )}
+                </em>
               </span>
             </div>
             {ABILITIES.map((ability) => (
@@ -671,7 +796,13 @@ export default function AttributeBuilderModal({
                     min="-5"
                     max="15"
                     value={manualValues[ability.key] ?? 0}
-                    aria-label={"Модификатор " + ability.label}
+                    aria-label={formatMessage(
+                      t(
+                        "PF2E.Platform.Sheet.AbilityModifierAria",
+                        "{name} modifier",
+                      ),
+                      { name: t(ability.labelKey, ability.label) },
+                    )}
                     onChange={(event) =>
                       setManualValues((current) => ({
                         ...current,

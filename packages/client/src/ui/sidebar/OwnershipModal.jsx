@@ -7,6 +7,7 @@ import {
   normalizeOwnership,
 } from "../permissions.js";
 import { useStore } from "../StoreContext.jsx";
+import UiIcon from "../icons/UiIcon.jsx";
 import { showToast } from "../toast.js";
 
 function uniqueProfiles(profiles, users) {
@@ -105,7 +106,7 @@ export default function OwnershipModal({ actor, onClose }) {
       >
         <header className="modal-window__header">
           <h2 className="modal-window__title" id="ownership-modal-title">
-            🔐 Настройка владения
+            <UiIcon name="lock" size={15} /> Настройка владения
           </h2>
           <button
             type="button"
@@ -132,7 +133,7 @@ export default function OwnershipModal({ actor, onClose }) {
             <div className="ownership-modal__row ownership-modal__row--default" role="row">
               <span className="ownership-modal__who" role="cell">
                 <span className="ownership-modal__icon" aria-hidden="true">
-                  👥
+                  <UiIcon name="users" size={14} />
                 </span>
                 <span>
                   <strong>Все игроки</strong>

@@ -143,6 +143,11 @@ export class NetworkClient {
 
     this.socket.addEventListener("close", (event) => {
       this.connected = false;
+      // Nobody will ever answer these requests; surface the failure to callers
+      // instead of leaving them pending forever.
+      this._rejectPending(
+        new Error("NetworkClient connection closed before the server replied."),
+      );
       this.emit("close", { code: event.code, reason: event.reason });
       if (this.autoReconnect && this._shouldReconnect) {
         setTimeout(() => this.connect(this.role, this.playerId), this.reconnectDelay);
@@ -203,6 +208,20 @@ export class NetworkClient {
         visibility: data.visibility || "public",
         card:
           data.card !== null && typeof data.card === "object" ? data.card : null,
+        // Step 7.2: typed damage metadata and server-resolved save requests.
+        damage:
+          data.damage !== null && typeof data.damage === "object"
+            ? data.damage
+            : null,
+        save:
+          data.save !== null && typeof data.save === "object" ? data.save : null,
+        // Step 7.1: attack macros carry the attacker/target snapshots so the
+        // server can resolve the PF2e degree of success for every target.
+        roll:
+          data.roll !== null && typeof data.roll === "object" ? data.roll : null,
+        // Phase 10.4: a Hero Point reroll is a Fortune effect and may not be
+        // rerolled again; the server persists this marker with the message.
+        heroPoint: data.heroPoint === true,
       },
       { expectReply: false },
     );
@@ -281,13 +300,28 @@ export class NetworkClient {
   }
 
   createFolder(kind, data = {}) {
+    // Resolve only when the server acknowledges the creation so failures
+    // (permission/validation/socket loss) reach the caller's toast handler.
+    return this.send("room:create-folder", {
+      kind,
+      name: data.name,
+      color: data.color,
+      sortMode: data.sortMode,
+    });
+  }
+
+  updateDirectoryFolder(kind, folderId, patch = {}) {
+    return this.send("room:update-folder", { kind, folderId, patch });
+  }
+
+  reorderDirectory(kind, payload = {}) {
     return this.send(
-      "room:create-folder",
+      "room:reorder-directory",
       {
         kind,
-        name: data.name,
-        color: data.color,
-        sortMode: data.sortMode,
+        folderIds: payload.folderIds,
+        entryIds: payload.entryIds,
+        moveEntry: payload.moveEntry,
       },
       { expectReply: false },
     );
@@ -304,7 +338,22 @@ export class NetworkClient {
     if (!type) {
       return Promise.reject(new Error("Unknown directory kind: " + kind));
     }
-    return this.send(type, data, { expectReply: false });
+    // The server replies with `room:directory-created` (or `error`) carrying
+    // the same requestId; awaiting it turns silent rejections into toasts.
+    return this.send(type, data);
+  }
+
+  updateDirectoryItem(itemId, data = {}) {
+    return this.send("room:update-item", {
+      itemId,
+      name: data.name,
+      itemType: data.itemType,
+      level: data.level,
+      img: data.img,
+      system: data.system,
+      description: data.description,
+      traits: data.traits,
+    });
   }
 
   /**
@@ -354,6 +403,25 @@ export class NetworkClient {
       },
       { expectReply: false },
     );
+  }
+
+  /** Step 7.1: replace this player's target list (`[]` clears it). */
+  setTargets(tokenIds) {
+    return this.send(
+      "room:set-targets",
+      { targets: Array.isArray(tokenIds) ? tokenIds : [] },
+      { expectReply: false },
+    );
+  }
+
+  /**
+   * Step 7.1: subscribe to the room-wide target map
+   * `{ [memberId]: [tokenId, ...] }`. Also fired when a token is deleted.
+   */
+  onTargetsUpdate(callback) {
+    return this.on("room:targets-update", (payload) => {
+      callback(payload && payload.targetsByUser ? payload.targetsByUser : {}, payload);
+    });
   }
 
   /**
@@ -429,6 +497,8 @@ export class NetworkClient {
           drawings: Array.isArray(canvas.drawings) ? canvas.drawings : [],
           lights: Array.isArray(canvas.lights) ? canvas.lights : [],
           tokens: Array.isArray(canvas.tokens) ? canvas.tokens : [],
+          surfaces: Array.isArray(canvas.surfaces) ? canvas.surfaces : [],
+          templates: Array.isArray(canvas.templates) ? canvas.templates : [],
         },
       },
       { expectReply: false },
@@ -437,6 +507,67 @@ export class NetworkClient {
 
   onSceneActivated(callback) {
     return this.on("room:scene-activated", callback);
+  }
+
+  /**
+   * Step 6.9: granular surface mutations. The server stores
+   * `scenes[id].surfaces` and rebroadcasts the whole canvas through
+   * `room:scene-canvas-update`, so every client repaints the Pixi layer without
+   * a React root re-render.
+   */
+  createSurface(sceneId, surface = {}) {
+    return this.send(
+      "room:create-surface",
+      { sceneId: sceneId || null, surface },
+      { expectReply: false },
+    );
+  }
+
+  updateSurface(sceneId, surface = {}) {
+    return this.send(
+      "room:update-surface",
+      { sceneId: sceneId || null, surface },
+      { expectReply: false },
+    );
+  }
+
+  /** `surfaceId` omitted/null clears every surface on the scene. */
+  deleteSurface(sceneId, surfaceId = null) {
+    return this.send(
+      "room:delete-surface",
+      { sceneId: sceneId || null, surfaceId: surfaceId || null },
+      { expectReply: false },
+    );
+  }
+
+  /**
+   * Step 8.2: measured template mutations. The server stores
+   * `scenes[id].templates` and rebroadcasts the whole canvas via
+   * `room:scene-canvas-update`.
+   */
+  createTemplate(sceneId, template = {}) {
+    return this.send(
+      "room:create-template",
+      { sceneId: sceneId || null, template },
+      { expectReply: false },
+    );
+  }
+
+  updateTemplate(sceneId, template = {}) {
+    return this.send(
+      "room:update-template",
+      { sceneId: sceneId || null, template },
+      { expectReply: false },
+    );
+  }
+
+  /** `templateId` omitted/null clears every template on the scene. */
+  deleteTemplate(sceneId, templateId = null) {
+    return this.send(
+      "room:delete-template",
+      { sceneId: sceneId || null, templateId: templateId || null },
+      { expectReply: false },
+    );
   }
 
   /**
@@ -456,24 +587,12 @@ export class NetworkClient {
     return this.on("room:preload-scene", callback);
   }
 
-  /**
-   * Step 6.3: save scene configuration (background image URL, grid size in
-   * pixels, outside-map colour). GM-only on the server; the response is the
-   * standard `room:directories-update` broadcast.
-   */
-  updateScene(sceneId, settings = {}) {
+  /** Save a scene configuration patch; fields not present are left untouched. */
+  updateScene(sceneId, patch = {}) {
+    const settings = patch && typeof patch === "object" ? patch : {};
     return this.send(
       "room:update-scene",
-      {
-        sceneId: sceneId || null,
-        img: settings.img === undefined ? undefined : settings.img,
-        gridSize:
-          settings.gridSize === undefined ? undefined : settings.gridSize,
-        backgroundColor:
-          settings.backgroundColor === undefined
-            ? undefined
-            : settings.backgroundColor,
-      },
+      Object.assign({ sceneId: sceneId || null }, settings),
       { expectReply: false },
     );
   }
@@ -621,9 +740,48 @@ export class NetworkClient {
 
   emit(type, payload) {
     const set = this._listeners.get(type);
-    if (set) {
-      for (const handler of set) {
+    if (!set || set.size === 0) {
+      return;
+    }
+    // Copy so a handler may subscribe/unsubscribe while the event dispatches.
+    for (const handler of Array.from(set)) {
+      try {
         handler(payload);
+      } catch (error) {
+        // A single broken listener (for example a canvas layer) must never stop
+        // the other subscribers: the React store receives its directories
+        // through the same `room:directories-update` broadcast.
+        this._reportListenerError(type, error);
+      }
+    }
+  }
+
+  /** Log a broken listener and notify `error` subscribers without recursing. */
+  _reportListenerError(type, error) {
+    if (typeof console !== "undefined" && typeof console.error === "function") {
+      console.error('[NetworkClient] "' + type + '" listener failed:', error);
+    }
+    if (type === "error") {
+      return;
+    }
+    this.emit("error", {
+      type: type,
+      message: error && error.message ? error.message : String(error),
+      error: error,
+    });
+  }
+
+  /** Reject every in-flight request; their replies can no longer arrive. */
+  _rejectPending(error) {
+    for (const requestId of Array.from(this._pending.keys())) {
+      const pending = this._pending.get(requestId);
+      this._pending.delete(requestId);
+      if (pending && typeof pending.reject === "function") {
+        try {
+          pending.reject(error);
+        } catch (handled) {
+          // An unhandled rejection must not break the socket pipeline.
+        }
       }
     }
   }

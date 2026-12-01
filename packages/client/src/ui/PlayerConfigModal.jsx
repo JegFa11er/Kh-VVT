@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 
 import { useStore } from "./StoreContext.jsx";
+import UiIcon from "./icons/UiIcon.jsx";
 
 const FALLBACK_COLOR = "#f2c94c";
 const HEX_COLOR = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
@@ -94,7 +95,7 @@ export default function PlayerConfigModal({ user, onClose }) {
       >
         <header className="modal-window__header">
           <h2 className="modal-window__title" id="player-config-title">
-            <span aria-hidden="true">👤</span> Настройка участника
+            <UiIcon name="user" size={15} /> Настройка участника
           </h2>
           <button
             type="button"

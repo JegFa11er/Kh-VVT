@@ -8,37 +8,18 @@
 
 /** Compact glyphs for the condition grid and the circular token badges. */
 export const CONDITION_ICONS = Object.freeze({
-  blinded: "🙈",
-  clumsy: "🤕",
-  confused: "😵",
-  controlled: "🪆",
-  dazzled: "✨",
-  deafened: "🙉",
-  doomed: "💀",
-  drained: "🩸",
-  dying: "💔",
-  encumbered: "🎒",
-  enfeebled: "😩",
-  fascinated: "😍",
-  fatigued: "😪",
-  fleeing: "🏃",
-  frightened: "😱",
-  grabbed: "✊",
-  immobilized: "⛓️",
-  "off-guard": "🫣",
-  paralyzed: "🧊",
-  "persistent-damage": "🔥",
-  petrified: "🗿",
-  prone: "🛌",
-  quickened: "⚡",
-  restrained: "🪢",
-  sickened: "🤢",
-  slowed: "🐌",
-  stunned: "💫",
-  stupefied: "🌀",
-  unconscious: "😴",
-  wounded: "🩹",
+  blinded: "B", clumsy: "C", confused: "?", controlled: "◎", dazzled: "✦",
+  dead: "†", deafened: "D", doomed: "☠", drained: "−", dying: "×",
+  encumbered: "▣", enfeebled: "↓", fascinated: "✧", fatigued: "Z",
+  fleeing: "↗", frightened: "!", grabbed: "F", immobilized: "⊥",
+  "off-guard": "◉", paralyzed: "‖", "persistent-damage": "*", petrified: "■",
+  prone: "⌄", quickened: "+", restrained: "∞", sickened: "S", slowed: "−",
+  stunned: "✴", stupefied: "~", unconscious: "Zz", wounded: "+",
 });
+
+// Compatibility glyphs for callers of the historical conditionIcon API. React
+// renders condition ids through UiIcon; canvas callers use conditionGlyph.
+const LEGACY_CONDITION_ICONS = Object.freeze({ frightened: "😱" });
 
 /**
  * PF2e Remastered valued conditions. `dying`/`wounded`/`doomed` cap at their
@@ -61,6 +42,11 @@ export const CONDITION_MAX_STAGES = Object.freeze({
 });
 
 export function conditionIcon(value) {
+  return LEGACY_CONDITION_ICONS[value] || CONDITION_ICONS[value] || "◉";
+}
+
+/** Font-safe monochrome text glyph for PixiJS canvas labels. */
+export function conditionGlyph(value) {
   return CONDITION_ICONS[value] || "◉";
 }
 

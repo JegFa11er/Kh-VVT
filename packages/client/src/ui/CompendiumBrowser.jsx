@@ -20,9 +20,18 @@ import {
   toggleFilterValue,
   traitFilterState,
 } from "./compendium-filters.js";
-import { formatMessage, useTranslation } from "./i18n.js";
+import { formatMessage, translateTrait, useTranslation } from "./i18n.js";
+import { useStore } from "./StoreContext.jsx";
+import NpcSheet from "./windows/NpcSheet.jsx";
+import UiIcon from "./icons/UiIcon.jsx";
+import useWindowShade from "./windows/useWindowShade.js";
+import { showToast } from "./toast.js";
+import {
+  PLACEHOLDER_IMAGE,
+  handleIconError,
+  resolveIconPath,
+} from "./icon-resolver.js";
 
-const PLACEHOLDER_IMAGE = "/assets/ui/item-placeholder.svg";
 const PAGE_SIZE = 100;
 
 /**
@@ -46,7 +55,6 @@ const TABS = [
     label: "Bestiary",
     labelKey: "PF2E.CompendiumBrowser.TabBestiary",
     category: "monsters",
-    type: "npc",
   },
   {
     id: "feats",
@@ -66,12 +74,19 @@ const TABS = [
     labelKey: "PF2E.CompendiumBrowser.TabEquipment",
     category: "equipment",
   },
+  {
+    id: "effects",
+    label: "Effects",
+    labelKey: "PF2E.Platform.Library.Category.Effects",
+    category: "effects",
+  },
 ];
 
-function imageSrc(path) {
-  return typeof path === "string" && path.trim() !== ""
-    ? path
-    : PLACEHOLDER_IMAGE;
+function imageSrc(entry) {
+  return resolveIconPath(entry && entry.img, {
+    type: entry && entry.type,
+    traits: entry && entry.traits,
+  });
 }
 
 function buildDragPayload(tab, entry) {
@@ -101,9 +116,10 @@ function descriptionFor(entry) {
 }
 
 function imageFor(entry) {
-  return entry && typeof entry.img === "string" && entry.img.trim() !== ""
-    ? entry.img
-    : PLACEHOLDER_IMAGE;
+  return resolveIconPath(entry && entry.img, {
+    type: entry && entry.type,
+    traits: entry && entry.traits,
+  });
 }
 
 /** Step 6.8: option labels follow the RU/EN switch. */
@@ -226,7 +242,7 @@ function CompendiumCard({ tab, entry, onOpen, levelLabel }) {
     >
       <img
         className="compendium-card__image"
-        src={imageFailed ? PLACEHOLDER_IMAGE : imageSrc(entry.img)}
+        src={imageFailed ? PLACEHOLDER_IMAGE : imageSrc(entry)}
         alt=""
         draggable={false}
         loading="lazy"
@@ -249,7 +265,7 @@ function CompendiumCard({ tab, entry, onOpen, levelLabel }) {
           <div className="compendium-card__tags">
             {tags.slice(0, 5).map((trait) => (
               <span className="compendium-tag" key={trait}>
-                {trait}
+                {translateTrait(trait)}
               </span>
             ))}
             {tags.length > 5 ? (
@@ -274,9 +290,11 @@ function CompendiumCard({ tab, entry, onOpen, levelLabel }) {
  * drop targets. A regular click opens a read-only detail modal instead.
  */
 export default function CompendiumBrowser({ onClose, initialTabId }) {
+  const { shaded, toggleShade, headerDoubleClickProps } = useWindowShade();
   // Step 6.7: the hook re-renders the browser on RU/EN changes and provides the
   // language for both `/api/compendiums` and the localised tab labels.
   const { language, t } = useTranslation();
+  const { networkClient } = useStore();
   const [activeTabId, setActiveTabId] = useState(() =>
     TABS.some((tab) => tab.id === initialTabId) ? initialTabId : "spells",
   );
@@ -408,9 +426,13 @@ export default function CompendiumBrowser({ onClose, initialTabId }) {
     const matches =
       query === ""
         ? availableTraits
-        : availableTraits.filter((tag) => tag.includes(query));
+        : availableTraits.filter(
+            (tag) =>
+              tag.includes(query) ||
+              translateTrait(tag).toLowerCase().includes(query),
+          );
     return matches.slice(0, 200);
-  }, [availableTraits, traitSearch]);
+  }, [availableTraits, traitSearch, language]);
 
   // The right-sidebar Library tab can focus a specific catalog.
   useEffect(() => {
@@ -717,10 +739,48 @@ export default function CompendiumBrowser({ onClose, initialTabId }) {
   const detailTraits = Array.isArray(detailEntry && detailEntry.traits)
     ? detailEntry.traits
     : [];
+  const isNpcPreview = Boolean(
+    selectedEntry &&
+      isBestiaryTab &&
+      detail &&
+      ["npc", "hazard"].includes(String(detail.type || selectedEntry.type).toLowerCase()),
+  );
+  const importPreviewActor = async (actorDocument) => {
+    if (!networkClient) {
+      showToast(t("PF2E.Platform.Directory.NoConnection", "No connection to the server."), {
+        kind: "error",
+      });
+      return;
+    }
+    const levelValue =
+      actorDocument.system?.details?.level?.value ?? actorDocument.level ?? selectedEntry?.level ?? 1;
+    const name = actorDocument.name || selectedEntry?.name || "Creature";
+    try {
+      await networkClient.createDirectoryEntry("actors", {
+        name,
+        actorType: String(actorDocument.type || selectedEntry?.type).toLowerCase() === "hazard" ? "hazard" : "npc",
+        level: Number.isFinite(Number(levelValue)) ? Math.trunc(Number(levelValue)) : 1,
+        img: actorDocument.img || selectedEntry?.img || null,
+        system: actorDocument.system || {},
+        items: Array.isArray(actorDocument?.items) ? actorDocument.items : [],
+      });
+      showToast(
+        formatMessage(
+          t("PF2E.Platform.Directory.MonsterImported", 'Bestiary entry "{name}" added to Actors.'),
+          { name },
+        ),
+      );
+    } catch (error) {
+      showToast(
+        error.message || t("PF2E.Platform.Directory.ErrorCreateEntry", "Failed to create the entry."),
+        { kind: "error" },
+      );
+    }
+  };
 
   return (
     <section
-      className="ui-window compendium-browser"
+      className={"ui-window compendium-browser" + (shaded ? " is-window-shaded window--shaded" : "")}
       aria-label="Compendium Browser"
       style={position ? { left: position.x, top: position.y } : undefined}
     >
@@ -730,13 +790,23 @@ export default function CompendiumBrowser({ onClose, initialTabId }) {
         onPointerMove={handleHeaderPointerMove}
         onPointerUp={handleHeaderPointerUp}
         onPointerCancel={handleHeaderPointerUp}
+        {...headerDoubleClickProps}
       >
         <div className="ui-window__title">
           <span className="ui-window__icon" aria-hidden="true">
-            📖
+            <UiIcon name="book" size={16} />
           </span>
           {t("PF2E.Platform.Compendium.WindowTitle", "Compendium Browser")}
         </div>
+        <button
+          type="button"
+          className="ui-window__shade"
+          onClick={toggleShade}
+          title={shaded ? "Развернуть окно" : "Свернуть окно"}
+          aria-label={shaded ? "Развернуть окно" : "Свернуть окно"}
+        >
+          <UiIcon name={shaded ? "chevron-down" : "chevron-up"} size={14} />
+        </button>
         <button
           type="button"
           className="ui-window__close"
@@ -1217,7 +1287,7 @@ export default function CompendiumBrowser({ onClose, initialTabId }) {
                         onClick={() => cycleTrait(tag)}
                       >
                         {state === "in" ? "✓ " : state === "out" ? "✕ " : ""}
-                        {tag}
+                        {translateTrait(tag)}
                       </button>
                     );
                   })
@@ -1322,7 +1392,16 @@ export default function CompendiumBrowser({ onClose, initialTabId }) {
         <code>{'{ type: "compendium-item", category, entry }'}</code>
       </footer>
 
-      {selectedEntry ? (
+      {isNpcPreview ? (
+        <NpcSheet
+          actor={detail}
+          previewOnly
+          onClose={closeDetail}
+          onImportToActors={importPreviewActor}
+        />
+      ) : null}
+
+      {selectedEntry && !isNpcPreview ? (
         <div
           className="compendium-detail__backdrop"
           role="presentation"
@@ -1341,7 +1420,7 @@ export default function CompendiumBrowser({ onClose, initialTabId }) {
                 src={imageFor(detailEntry)}
                 alt=""
                 onError={(event) => {
-                  event.currentTarget.src = PLACEHOLDER_IMAGE;
+                  handleIconError(event);
                 }}
               />
               <div className="compendium-detail__heading">
@@ -1363,7 +1442,7 @@ export default function CompendiumBrowser({ onClose, initialTabId }) {
                   <div className="compendium-detail__traits">
                     {detailTraits.map((trait) => (
                       <span className="compendium-tag" key={trait}>
-                        {trait}
+                        {translateTrait(trait)}
                       </span>
                     ))}
                   </div>

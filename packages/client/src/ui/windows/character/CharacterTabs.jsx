@@ -15,7 +15,9 @@ import {
   TRADITIONS,
   ITEM_GROUPS,
   abilityMod,
+  cascadeRemoveGrantedItems,
   clampRank,
+  conditionLabel,
   encumbranceState,
   focusSpellPointCost,
   isFocusSpellcastingEntry,
@@ -29,8 +31,11 @@ import {
   normalizePhysicalItem,
   parseBulkValue,
   proficiencyBonus,
+  rulePredicatesPass,
   signed,
+  rollD20Prefix,
   skillModifier,
+  spellcastingEntryDisplayName,
   spellcastingStats,
   strikeMapLabel,
   totalBulk,
@@ -40,18 +45,31 @@ import {
   SpellcastingSetupModal,
 } from "./CharacterModals.jsx";
 import ItemSheetModal from "./ItemSheetModal.jsx";
+import CritsShieldFastHealing from "@pf2e/core/src/Core/Rules/crits-shield-fasthealing.js";
+import AdvancedMechanics from "@pf2e/core/src/Core/Rules/advanced-mechanics.js";
+import EnrichedText from "../../EnrichedText.jsx";
 import RichTextEditor from "../../RichTextEditor.jsx";
 import SpellPreparationModal from "./SpellPreparationModal.jsx";
+import UiIcon from "../../icons/UiIcon.jsx";
 import {
   acceptsPreparedSpellDrag,
   readPreparedSpellDrag,
   setPreparedSpellDragData,
 } from "./spell-drag.js";
-import { useTranslation } from "../../i18n.js";
+import {
+  formatMessage,
+  translateTrait,
+  t as translate,
+  useTranslation,
+} from "../../i18n.js";
+import {
+  handleIconError,
+  resolveIconPath,
+} from "../../icon-resolver.js";
+import { buildAttackRollPayload } from "../../attack-targets.js";
 import { confirmAction } from "../../overlays/dialog-service.js";
 import { setMacroDragData } from "../../hotbar-macros.js";
-
-const PLACEHOLDER_IMAGE = "/assets/ui/item-placeholder.svg";
+import EffectDuration from "@pf2e/core/src/Core/Rules/effect-duration.js";
 
 /**
  * Turn any sheet button into a hotbar macro source (Step 4.9). The payload is
@@ -118,15 +136,20 @@ export function CommitTextarea({ value, onCommit, rows = 3, ...props }) {
 }
 
 export function RankBadge({ rank }) {
+  const { t } = useTranslation();
   const entry = RANKS[clampRank(rank)] || RANKS[0];
   return (
-    <span className={"pf2e-rank pf2e-rank--" + entry.short.toLowerCase()} title={entry.title}>
+    <span
+      className={"pf2e-rank pf2e-rank--" + entry.short.toLowerCase()}
+      title={t(entry.titleKey, entry.title)}
+    >
       {entry.short}
     </span>
   );
 }
 
 function RankSelect({ rank, onChange, disabled, minRank = 0 }) {
+  const { t } = useTranslation();
   const floor = clampRank(minRank);
   const value = Math.max(clampRank(rank), floor);
   return (
@@ -136,8 +159,13 @@ function RankSelect({ rank, onChange, disabled, minRank = 0 }) {
       disabled={disabled}
       title={
         floor > 0
-          ? RANKS[value]?.title + " · минимум: " + RANKS[floor]?.label
-          : RANKS[value]?.title
+          ? t(RANKS[value]?.titleKey, RANKS[value]?.title) +
+            " · " +
+            formatMessage(
+              t("PF2E.Platform.Sheet.RankMinimum", "minimum: {rank}"),
+              { rank: t(RANKS[floor]?.labelKey, RANKS[floor]?.label) },
+            )
+          : t(RANKS[value]?.titleKey, RANKS[value]?.title)
       }
       onChange={(event) => onChange(Math.max(Number(event.target.value), floor))}
     >
@@ -147,7 +175,7 @@ function RankSelect({ rank, onChange, disabled, minRank = 0 }) {
           value={entry.value}
           disabled={entry.value < floor}
         >
-          {entry.short} — {entry.label}
+          {entry.short} — {t(entry.labelKey, entry.label)}
         </option>
       ))}
     </select>
@@ -160,10 +188,13 @@ function RankSelect({ rank, onChange, disabled, minRank = 0 }) {
  */
 export function BlindRollButton({
   onClick,
-  title = "Тайный бросок",
+  title,
   small = true,
   dragMacro = null,
 }) {
+  const { t } = useTranslation();
+  const resolvedTitle =
+    title || t("PF2E.Platform.Sheet.BlindCheck", "Secret check");
   return (
     <button
       type="button"
@@ -171,8 +202,8 @@ export function BlindRollButton({
         "pf2e-roll-button pf2e-roll-button--blind" +
         (small ? " pf2e-roll-button--small" : "")
       }
-      title={title}
-      aria-label={title}
+      title={resolvedTitle}
+      aria-label={resolvedTitle}
       onClick={onClick}
       {...(dragMacro ? hotbarMacroProps(dragMacro) : {})}
     >
@@ -237,12 +268,39 @@ function costGlyph(cost) {
   return String(cost || "1");
 }
 
-function rollLabel(modifier, label) {
-  return "/r 1d20" + signed(modifier) + " " + label;
+/**
+ * Core actor preparation names the generated unarmed strike in Russian.
+ * Translate that engine-provided label for the EN interface without mutating
+ * the persisted strike name.
+ */
+function localizeStrikeName(name, language) {
+  const value = String(name || "");
+  if (language === "en") {
+    if (value === "Без оружия") {
+      return translate("PF2E.Platform.Sheet.WeaponUnarmed", "Unarmed");
+    }
+    if (value === "Кулак") {
+      return "Fist";
+    }
+  }
+  return value;
 }
 
-function blindRollLabel(modifier, label) {
-  return "/r 1d20" + signed(modifier) + " " + label + " (тайно)";
+function rollLabel(modifier, label, actor = null, selector = "") {
+  const prefix = actor ? rollD20Prefix(actor, selector) : "/r 1d20";
+  return prefix + signed(modifier) + " " + label;
+}
+
+function blindRollLabel(modifier, label, actor = null, selector = "") {
+  const prefix = actor ? rollD20Prefix(actor, selector) : "/r 1d20";
+  return (
+    prefix +
+    signed(modifier) +
+    " " +
+    label +
+    " " +
+    translate("PF2E.Platform.Sheet.SecretSuffixText", "(secret)")
+  );
 }
 
 function canAcceptCompendiumDrop(event) {
@@ -291,10 +349,22 @@ function plainDescription(value, fallback = "") {
 
 function featChatText(feat) {
   const description = plainDescription(feat.description);
-  const traits = splitTraits(feat.traits).join(", ");
+  const traits = splitTraits(feat.traits).map((trait) => translateTrait(trait)).join(", ");
   return [
-    "🏅 " + feat.name + (feat.level ? " (ур. " + feat.level + ")" : ""),
-    traits ? "Черты: " + traits : "",
+    "Feat: " +
+      feat.name +
+      (feat.level
+        ? formatMessage(
+            translate("PF2E.Platform.Sheet.FeatLevelSuffix", " (lvl {level})"),
+            { level: feat.level },
+          )
+        : ""),
+    traits
+      ? formatMessage(
+          translate("PF2E.Platform.Sheet.TraitsLine", "Traits: {traits}"),
+          { traits },
+        )
+      : "",
     description,
   ]
     .filter(Boolean)
@@ -302,12 +372,22 @@ function featChatText(feat) {
 }
 
 /** Inline description shown directly below a feat/item/spell row. */
-function InlineDescription({ text, className = "" }) {
+function InlineDescription({ text, actor = null, className = "" }) {
+  const { t } = useTranslation();
   const content = plainDescription(text);
+  if (!content) {
+    return (
+      <p className={"pf2e-inline-description " + className}>
+        {t("PF2E.Platform.Sheet.NoDescription", "No description.")}
+      </p>
+    );
+  }
   return (
-    <p className={"pf2e-inline-description " + className}>
-      {content || "Описание отсутствует."}
-    </p>
+    <EnrichedText
+      text={content}
+      actor={actor}
+      className={"pf2e-inline-description " + className}
+    />
   );
 }
 
@@ -318,6 +398,7 @@ function InlineDescription({ text, className = "" }) {
  */
 function FeatCard({
   feat,
+  actor = null,
   expanded = false,
   onToggle,
   onShare,
@@ -325,6 +406,7 @@ function FeatCard({
   onRemove,
   editable = false,
 }) {
+  const { t } = useTranslation();
   const traits = splitTraits(feat.traits);
   return (
     <li
@@ -335,20 +417,36 @@ function FeatCard({
       <button
         type="button"
         className="pf2e-feat__img"
-        title="Отправить описание черты в чат"
+        title={t("PF2E.Platform.Sheet.ShareChat", "Share in chat")}
         onClick={onShare}
       >
         {feat.img ? (
-          <img src={feat.img} alt="" loading="lazy" />
+          <img
+            src={resolveIconPath(feat.img, {
+              type: "feat",
+              traits: feat.traits,
+            })}
+            alt=""
+            loading="lazy"
+            onError={handleIconError}
+          />
         ) : (
-          <span aria-hidden="true">🏅</span>
+          <UiIcon name="check" size={14} />
         )}
       </button>
-      <span className="pf2e-feat__level">ур. {feat.level || 1}</span>
+      <span className="pf2e-feat__level">
+        {formatMessage(
+          t("PF2E.Platform.Sheet.FeatLevelShort", "lvl {level}"),
+          { level: feat.level || 1 },
+        )}
+      </span>
       <button
         type="button"
         className="pf2e-feat__name pf2e-feat__name--button"
-        title="Показать или скрыть описание"
+        title={t(
+          "PF2E.Platform.Sheet.ShowDescription",
+          "Show or hide the description",
+        )}
         aria-expanded={expanded}
         onClick={onToggle}
       >
@@ -356,23 +454,23 @@ function FeatCard({
       </button>
       {traits.length > 0 ? (
         <span className="pf2e-feat__traits">
-          {traits.slice(0, 4).join(", ")}
+          {traits.slice(0, 4).map((trait) => translateTrait(trait)).join(", ")}
         </span>
       ) : null}
       <div className="pf2e-item-controls">
         <button
           type="button"
           className="pf2e-icon-button"
-          title="Поделиться описанием в чате"
+          title={t("PF2E.Platform.Sheet.ShareChat", "Share in chat")}
           onClick={onShare}
         >
-          💬
+          <UiIcon name="chat" size={14} />
         </button>
         {typeof onOpenSheet === "function" ? (
           <button
             type="button"
             className="pf2e-icon-button"
-            title="Изменить (карточка предмета)"
+            title={t("PF2E.Platform.Sheet.EditItem", "Edit (item sheet)")}
             onClick={() => onOpenSheet(feat)}
           >
             ✎
@@ -382,29 +480,59 @@ function FeatCard({
           <button
             type="button"
             className="pf2e-icon-button pf2e-icon-button--danger"
-            title="Удалить"
+            title={t("PF2E.Platform.Sheet.Delete", "Delete")}
             onClick={() => onRemove(feat)}
           >
             ✕
           </button>
         ) : null}
       </div>
-      {expanded ? <InlineDescription text={feat.description} /> : null}
+      {expanded ? <InlineDescription text={feat.description} actor={actor} /> : null}
     </li>
   );
 }
 
 /** Step 5.7: the four player-selectable feat-slot groups, in sheet order. */
 const FEAT_SLOT_SECTIONS = [
-  { type: "ancestry", label: "Способности родословной", icon: "🧬" },
-  { type: "class", label: "Способности класса", icon: "⚔️" },
-  { type: "skill", label: "Способности навыков", icon: "✋" },
-  { type: "general", label: "Общие способности", icon: "🌟" },
+  {
+    type: "ancestry",
+    label: "Способности родословной",
+    labelKey: "PF2E.Platform.Sheet.FeatAncestry",
+    icon: "activity",
+  },
+  {
+    type: "class",
+    label: "Способности класса",
+    labelKey: "PF2E.Platform.Sheet.FeatClass",
+    icon: "⚔️",
+  },
+  {
+    type: "skill",
+    label: "Способности навыков",
+    labelKey: "PF2E.Platform.Sheet.FeatSkill",
+    icon: "✋",
+  },
+  {
+    type: "general",
+    label: "Общие способности",
+    labelKey: "PF2E.Platform.Sheet.FeatGeneral",
+    icon: "sparkles",
+  },
 ];
 
 const EXTRA_FEAT_SECTIONS = [
-  { id: "heritage", label: "Наследие", icon: "🌿" },
-  { id: "bonus", label: "Бонусные способности", icon: "🎁" },
+  {
+    id: "heritage",
+    label: "Наследие",
+    labelKey: "PF2E.Platform.Sheet.FeatHeritage",
+    icon: "sparkles",
+  },
+  {
+    id: "bonus",
+    label: "Бонусные способности",
+    labelKey: "PF2E.Platform.Sheet.FeatBonus",
+    icon: "package",
+  },
 ];
 
 
@@ -417,6 +545,7 @@ export function CharacterTab({
   updateSystem,
   openModal,
 }) {
+  const { t, language } = useTranslation();
   const tags = useMemo(() => splitTraits(system.traits?.value?.join?.(",") || ""), [system.traits]);
   const [newTrait, setNewTrait] = useState("");
 
@@ -446,27 +575,32 @@ export function CharacterTab({
       <div className="pf2e-identity">
         <div className="pf2e-portrait">
           <img
-            src={(actor && actor.img) || PLACEHOLDER_IMAGE}
-            alt={actor?.name || "Персонаж"}
-            onError={(event) => {
-              event.currentTarget.src = PLACEHOLDER_IMAGE;
-            }}
+            src={resolveIconPath(actor && actor.img, {
+              type: (actor && (actor.type || actor.actorType)) || "character",
+              traits: actor && actor.system && actor.system.traits,
+            })}
+            alt={
+              actor?.name || t("PF2E.Platform.Sheet.Character", "Character")
+            }
+            onError={handleIconError}
           />
-          <span className="pf2e-portrait__label">Портрет</span>
+          <span className="pf2e-portrait__label">
+            {t("PF2E.Platform.Sheet.Portrait", "Portrait")}
+          </span>
         </div>
 
         <div className="pf2e-identity__details">
           <div className="pf2e-tag-row">
             <span className="pf2e-tag pf2e-tag--size">
               {system.traits?.size?.value === "sm"
-                ? "Маленький"
+                ? t("PF2E.Platform.Sheet.SizeSmall", "Small")
                 : system.traits?.size?.value === "lg"
-                  ? "Большой"
-                  : "Средний"}
+                  ? t("PF2E.Platform.Sheet.SizeLarge", "Large")
+                  : t("PF2E.Platform.Sheet.SizeMedium", "Medium")}
             </span>
             {tags.map((tag) => (
               <span className="pf2e-tag" key={tag}>
-                {tag}
+                {translateTrait(tag)}
               </span>
             ))}
             {editable ? (
@@ -474,7 +608,10 @@ export function CharacterTab({
                 <input
                   className="pf2e-input pf2e-input--tiny"
                   value={newTrait}
-                  placeholder="Черта…"
+                  placeholder={t(
+                    "PF2E.Platform.Sheet.TraitPlaceholder",
+                    "Trait…",
+                  )}
                   onChange={(event) => setNewTrait(event.target.value)}
                   onKeyDown={(event) => {
                     if (event.key === "Enter") {
@@ -492,10 +629,22 @@ export function CharacterTab({
 
           <div className="pf2e-abc-grid">
             {[
-              ["ancestry", "Родословная", "ancestries"],
-              ["heritage", "Наследие", "heritages"],
-              ["background", "Предыстория", "backgrounds"],
-              ["class", "Класс", "classes"],
+              [
+                "ancestry",
+                t("PF2E.Platform.Sheet.Ancestry", "Ancestry"),
+                "ancestries",
+              ],
+              [
+                "heritage",
+                t("PF2E.Platform.Sheet.Heritage", "Heritage"),
+                "heritages",
+              ],
+              [
+                "background",
+                t("PF2E.Platform.Sheet.Background", "Background"),
+                "backgrounds",
+              ],
+              ["class", t("PF2E.Platform.Sheet.Class", "Class"), "classes"],
             ].map(([key, label, category]) => {
               const entry = system.details?.[key] || {};
               const selectedName = entry.name || entry.value || "";
@@ -520,8 +669,17 @@ export function CharacterTab({
                     }
                     title={
                       selectedName
-                        ? selectedName + " — нажмите, чтобы изменить"
-                        : "Выбрать из компендиума"
+                        ? formatMessage(
+                            t(
+                              "PF2E.Platform.Sheet.ClickToChange",
+                              "{name} — click to change",
+                            ),
+                            { name: selectedName },
+                          )
+                        : t(
+                            "PF2E.Platform.Sheet.ChooseCompendium",
+                            "Choose from the compendium",
+                          )
                     }
                     disabled={!editable}
                     onClick={() =>
@@ -531,7 +689,13 @@ export function CharacterTab({
                         key,
                         label:
                           category === "heritages" && ancestry.name
-                            ? "Наследие · " + ancestry.name
+                            ? formatMessage(
+                                t(
+                                  "PF2E.Platform.Sheet.HeritageOf",
+                                  "Heritage · {name}",
+                                ),
+                                { name: ancestry.name },
+                              )
                             : label,
                         filters,
                       })
@@ -541,14 +705,16 @@ export function CharacterTab({
                       {selectedName || "—"}
                     </span>
                     <span className="pf2e-abc-picker__icon" aria-hidden="true">
-                      🔍
+                      <UiIcon name="search" size={14} />
                     </span>
                   </button>
                 </div>
               );
             })}
             <label className="pf2e-abc">
-              <span className="pf2e-abc__label">Божество</span>
+              <span className="pf2e-abc__label">
+                {t("PF2E.Platform.Sheet.Deity", "Deity")}
+              </span>
               <CommitInput
                 value={system.details?.deity?.value || ""}
                 placeholder="—"
@@ -563,7 +729,7 @@ export function CharacterTab({
       <div className="pf2e-two-column">
         <div className="pf2e-panel">
           <SectionHeader
-            title="Языки"
+            title={t("PF2E.Platform.Sheet.Languages", "Languages")}
             actions={
               editable ? (
                 <button
@@ -571,13 +737,15 @@ export function CharacterTab({
                   className="pf2e-small-button"
                   onClick={() => openModal("languages")}
                 >
-                  ✎ Редактировать
+                  ✎ {t("PF2E.Platform.Sheet.Edit", "Edit")}
                 </button>
               ) : null
             }
           />
           <TagList
-            values={(system.details?.languages?.value || []).map(languageLabel)}
+            values={(system.details?.languages?.value || []).map((value) =>
+              languageLabel(value, language),
+            )}
           />
           {system.details?.languages?.details ? (
             <p className="pf2e-muted">{system.details.languages.details}</p>
@@ -586,7 +754,7 @@ export function CharacterTab({
 
         <div className="pf2e-panel">
           <SectionHeader
-            title="Скорости"
+            title={t("PF2E.Platform.Sheet.Speeds", "Speeds")}
             actions={
               editable ? (
                 <button
@@ -594,24 +762,29 @@ export function CharacterTab({
                   className="pf2e-small-button"
                   onClick={() => openModal("speeds")}
                 >
-                  ✎ Редактировать
+                  ✎ {t("PF2E.Platform.Sheet.Edit", "Edit")}
                 </button>
               ) : null
             }
           />
           <div className="pf2e-speed-grid">
             {[
-              ["land", "Скорость"],
-              ["burrow", "Копание"],
-              ["climb", "Лазание"],
-              ["fly", "Полёт"],
-              ["swim", "Плавание"],
+              ["land", t("PF2E.Platform.Sheet.SpeedLand", "Speed")],
+              ["burrow", t("PF2E.Platform.Sheet.SpeedBurrow", "Burrow")],
+              ["climb", t("PF2E.Platform.Sheet.SpeedClimb", "Climb")],
+              ["fly", t("PF2E.Platform.Sheet.SpeedFly", "Fly")],
+              ["swim", t("PF2E.Platform.Sheet.SpeedSwim", "Swim")],
             ].map(([key, label]) => {
-              const value = system.speeds?.[key]?.value || 0;
+              const value =
+                system.derived?.speeds?.[key]?.value ??
+                system.speeds?.[key]?.value ??
+                0;
               return (
                 <div className={"pf2e-speed" + (value > 0 ? "" : " pf2e-speed--empty")} key={key}>
                   <span className="pf2e-speed__value">{value > 0 ? value : "—"}</span>
-                  <span className="pf2e-speed__unit">фт.</span>
+                  <span className="pf2e-speed__unit">
+                    {t("PF2E.Platform.Sheet.Feet", "ft.")}
+                  </span>
                   <span className="pf2e-speed__label">{label}</span>
                 </div>
               );
@@ -621,7 +794,10 @@ export function CharacterTab({
       </div>
 
       <SectionHeader
-        title="Модификаторы атрибутов"
+        title={t(
+          "PF2E.Platform.Sheet.AttributeModifiers",
+          "Attribute Modifiers",
+        )}
         actions={
           editable ? (
             <button
@@ -629,7 +805,7 @@ export function CharacterTab({
               className="pf2e-small-button"
               onClick={() => openModal("attributes")}
             >
-              ✎ Редактировать
+              ✎ {t("PF2E.Platform.Sheet.Edit", "Edit")}
             </button>
           ) : null
         }
@@ -643,11 +819,18 @@ export function CharacterTab({
               className={"pf2e-attribute" + (isKey ? " pf2e-attribute--key" : "")}
               key={ability.key}
               data-attribute={ability.key}
-              title={"Модификатор: " + signed(mod)}
+              title={formatMessage(
+                t("PF2E.Platform.Sheet.ModifierTitle", "Modifier: {value}"),
+                { value: signed(mod) },
+              )}
             >
-              <h2 className="pf2e-attribute__abbr">{ability.abbr}</h2>
+              <h2 className="pf2e-attribute__abbr">
+                {t(ability.abbrKey, ability.abbr)}
+              </h2>
               <h3 className="pf2e-attribute__modifier">{signed(mod)}</h3>
-              <span className="pf2e-attribute__label">{ability.label}</span>
+              <span className="pf2e-attribute__label">
+                {t(ability.labelKey, ability.label)}
+              </span>
             </li>
           );
         })}
@@ -755,30 +938,54 @@ export function CombatTab({
   onRoll,
   onItemsChange,
 }) {
-  const { t } = useTranslation();
+  const { t, language } = useTranslation();
   const [editor, setEditor] = useState(null);
   const [actionEditor, setActionEditor] = useState(null);
-  const strikes = system.strikes || [];
+  const strikes = useMemo(
+    () =>
+      (system.strikes || []).map((strike) => ({
+        ...strike,
+        displayName: localizeStrikeName(strike.name, language),
+      })),
+    [system.strikes, language],
+  );
   // Step 6.7: toggleable RollOptions collected during actor preparation.
   const toggles = Array.isArray(system.toggles) ? system.toggles : [];
   const actorId = actor && actor.id ? actor.id : null;
+  // Phase 11.5: collect RuleElement Notes for a roll selector, gated by the
+  // actor's active predicates.
+  const collectRollNotes = (selector) =>
+    AdvancedMechanics.collectRollNotes(actor, selector, (predicate, item) =>
+      rulePredicatesPass(predicate, system, item),
+    );
   const heldShield =
     (Array.isArray(items) ? items : []).find(
       (item) => item && item.type === "shield" && item.carried === "held",
     ) || null;
+  const shieldName =
+    heldShield?.name || t("PF2E.Platform.Sheet.Shield", "shield");
   const raiseShieldAction = heldShield
     ? {
         id: "base-action-raise-a-shield",
-        name: "Поднять щит",
+        name: t("PF2E.Platform.Sheet.ShieldRaiseAction", "Raise a Shield"),
         cost: "1",
-        traits: "манипуляция",
+        traits: t("PF2E.Platform.Sheet.ManipulateTrait", "manipulate"),
         base: true,
-        description:
-          (heldShield.raised
-            ? "Щит поднят: " + (heldShield.name || "щит") + " даёт бонус к КБ."
-            : "Поднимите " +
-              (heldShield.name || "щит") +
-              ", чтобы получить его бонус к КБ до начала вашего следующего хода."),
+        description: heldShield.raised
+          ? formatMessage(
+              t(
+                "PF2E.Platform.Sheet.ShieldRaisedDescription",
+                "Shield raised: {name} grants its AC bonus.",
+              ),
+              { name: shieldName },
+            )
+          : formatMessage(
+              t(
+                "PF2E.Platform.Sheet.ShieldRaiseDescription",
+                "Raise {name} to gain its AC bonus until the start of your next turn.",
+              ),
+              { name: shieldName },
+            ),
       }
     : null;
   const actions = raiseShieldAction
@@ -872,25 +1079,107 @@ export function CombatTab({
     type: "strike",
     actorId,
     actionId: strike.id + (suffix ? ":map" : ""),
-    name: strike.name + (suffix ? " " + suffix.trim() : ""),
+    name: strike.displayName + (suffix ? " " + suffix.trim() : ""),
     icon: strike.img || null,
+    meta: { kind: "attack", attack: modifier },
     text:
-      "/r 1d20" +
+      rollD20Prefix(actor, "attack") +
       signed(modifier) +
       " " +
-      strike.name +
+      strike.displayName +
       (suffix ? " " + suffix : "") +
-      " — атака",
+      " " +
+      t("PF2E.Platform.Sheet.AttackSuffix", "— attack"),
   });
 
   const damageMacro = (strike) => ({
     type: "strike",
     actorId,
     actionId: strike.id + ":damage",
-    name: strike.name + " (урон)",
+    name: formatMessage(
+      t("PF2E.Platform.Sheet.DamageMacroName", "{name} (damage)"),
+      { name: strike.displayName },
+    ),
     icon: strike.img || null,
-    text: "/r " + (strike.damage || "1d6") + " " + strike.name + " — урон",
+    // Step 7.2: the damage macro carries the typed contract so the server can
+    // attach IWR-aware damage metadata to the rolled chat card.
+    meta: {
+      kind: "damage",
+      damageType: strike.damageType || "untyped",
+      damageTraits: splitTraits(strike.traits),
+    },
+    text:
+      "/r " +
+      (strike.damage || "1d6") +
+      " " +
+      strike.displayName +
+      " " +
+      t("PF2E.Platform.Sheet.DamageSuffix", "— damage"),
   });
+
+  /**
+   * Phase 11.4: critical damage spec for a deadly/fatal strike. The base dice
+   * (already including the Striking rune) are doubled; fatal replaces the die
+   * before doubling and deadly/fatal extras are added afterwards.
+   */
+  const strikeCritSpec = (strike) => {
+    const critTraits = strike ? strike.critTraits : null;
+    if (!critTraits || (!critTraits.deadly && !critTraits.fatal)) {
+      return null;
+    }
+    return CritsShieldFastHealing.buildCritDamageSpec({
+      baseDamage: strike.baseDamage || strike.damage || "1d6",
+      damageBonus: strike.damageBonus || 0,
+      striking: strike.striking || 0,
+      traits: splitTraits(strike.traits),
+    });
+  };
+
+  const critMacro = (strike, spec) => ({
+    type: "strike",
+    actorId,
+    actionId: strike.id + ":crit",
+    name: formatMessage(
+      t("PF2E.Platform.Sheet.CritMacroName", "{name} (crit)"),
+      { name: strike.displayName },
+    ),
+    icon: strike.img || null,
+    meta: {
+      kind: "damage",
+      damageType: strike.damageType || "untyped",
+      damageTraits: splitTraits(strike.traits),
+    },
+    text:
+      "/r " +
+      spec.fullExpression +
+      " " +
+      strike.displayName +
+      " " +
+      t("PF2E.Platform.Sheet.CritDamageSuffix", "— critical damage"),
+  });
+
+  const rollCritical = (strike, spec) =>
+    onRoll(
+      "/r " +
+        spec.fullExpression +
+        " " +
+        strike.displayName +
+        " " +
+        t("PF2E.Platform.Sheet.CritDamageSuffix", "— critical damage"),
+      false,
+      "public",
+      {
+        type: "damage-card",
+        name: strike.displayName,
+        damageType: strike.damageType || null,
+        damageTraits: splitTraits(strike.traits),
+        description:
+          strike.displayName +
+          " " +
+          t("PF2E.Platform.Sheet.CritDamageSuffix", "— critical damage"),
+        notes: collectRollNotes("damage"),
+      },
+    );
 
   const saveStrike = (strike) => {
     // A manually edited attack value becomes the new base: the preparation
@@ -917,23 +1206,43 @@ export function CombatTab({
 
   const rollAttack = (strike, modifier, suffix) =>
     onRoll(
-      "/r 1d20" +
+      rollD20Prefix(actor, "attack") +
         signed(modifier) +
         " " +
-        strike.name +
+        strike.displayName +
         (suffix ? " " + suffix : "") +
-        " — атака",
+        " " +
+        t("PF2E.Platform.Sheet.AttackSuffix", "— attack"),
+      false,
+      "public",
+      // Phase 11.5: collect RuleElement Notes for the attack and attach them to
+      // the chat card so the strike displays them under the roll.
+      {
+        type: "attack-card",
+        name: strike.displayName,
+        notes: collectRollNotes("attack"),
+      },
+      // Step 7.1: attach the currently targeted tokens so the server can
+      // resolve the degree of success for each of them.
+      buildAttackRollPayload({
+        actor,
+        weaponGroup: strike.group || null,
+        itemBonus: strike.itemBonus || 0,
+      }),
     );
 
   return (
     <section className="pf2e-tab pf2e-tab--combat">
       <SectionHeader
-        title="Атаки"
-        hint="Оружие в руках и безоружные удары"
+        title={t("PF2E.Platform.Sheet.Attacks", "Attacks")}
+        hint={t(
+          "PF2E.Platform.Sheet.WeaponsInHands",
+          "Held weapons and unarmed strikes",
+        )}
         actions={
           editable ? (
             <button type="button" className="pf2e-small-button" onClick={() => setEditor({})}>
-              + Добавить атаку
+              {t("PF2E.Platform.Sheet.AddAttack", "+ Add Attack")}
             </button>
           ) : null
         }
@@ -941,7 +1250,10 @@ export function CombatTab({
       <ol className="pf2e-strike-list">
         {strikes.length === 0 ? (
           <p className="pf2e-empty">
-            Атак пока нет. Возьмите оружие в руки во вкладке «Инвентарь».
+            {t(
+              "PF2E.Platform.Sheet.NoAttacks",
+              "No attacks yet. Hold a weapon in the Inventory tab.",
+            )}
           </p>
         ) : (
           strikes.map((strike) => {
@@ -962,18 +1274,36 @@ export function CombatTab({
             const attackMap2 = Number.isFinite(Number(strike.attackMap2))
               ? Number(strike.attackMap2)
               : strike.attack + map2;
+            const critSpec = strikeCritSpec(strike);
             return (
               <li className="pf2e-strike" key={strike.id}>
                 <span
                   className="pf2e-strike__icon"
                   aria-hidden="true"
-                  title={"Перетащите атаку в хотбар: " + strike.name}
+                  title={formatMessage(
+                    t(
+                      "PF2E.Platform.Sheet.DragAttackToHotbar",
+                      "Drag the attack to the hotbar: {name}",
+                    ),
+                    { name: strike.displayName },
+                  )}
                   {...hotbarMacroProps(strikeMacro(strike, strike.attack, ""))}
                 >
-                  {strike.img ? <img src={strike.img} alt="" /> : "⚔"}
+                  {strike.img ? (
+                    <img
+                      src={resolveIconPath(strike.img, {
+                        type: "weapon",
+                        traits: strike.traits,
+                      })}
+                      alt=""
+                      onError={handleIconError}
+                    />
+                  ) : (
+                    "⚔"
+                  )}
                 </span>
                 <div className="pf2e-strike__body">
-                  <div className="pf2e-strike__name">{strike.name}</div>
+                  <div className="pf2e-strike__name">{strike.displayName}</div>
                   <div className="pf2e-strike__formula">
                     <span className="pf2e-strike__attack">
                       {signed(strike.attack)}
@@ -981,11 +1311,45 @@ export function CombatTab({
                     </span>
                     <span className="pf2e-strike__damage">
                       {strike.damage || "—"}{" "}
-                      {strike.damageType ? iwrLabel(strike.damageType) : ""}
+                      {strike.damageType
+                        ? iwrLabel(strike.damageType, language)
+                        : ""}
                     </span>
+                    {Array.isArray(strike.bonusDamageDice) &&
+                    strike.bonusDamageDice.length > 0 ? (
+                      <span
+                        className="pf2e-strike__bonus-damage"
+                        title={formatMessage(
+                          t(
+                            "PF2E.Platform.Sheet.BonusDamageDice",
+                            "Bonus damage dice: {dice}",
+                          ),
+                          {
+                            dice: strike.bonusDamageDice
+                              .map((dice) =>
+                                dice.damageType
+                                  ? `${dice.formula} ${iwrLabel(dice.damageType, language)}`
+                                  : dice.formula,
+                              )
+                              .join(", "),
+                          },
+                        )}
+                      >
+                        {strike.bonusDamageDice
+                          .map((dice) =>
+                            dice.damageType
+                              ? `${dice.formula} ${iwrLabel(dice.damageType, language)}`
+                              : dice.formula,
+                          )
+                          .join(", ")}
+                      </span>
+                    ) : null}
                     {Number(strike.handsHeld) > 0 ? (
                       <span className="pf2e-strike__hands">
-                        {strike.handsHeld} рук.
+                        {formatMessage(
+                          t("PF2E.Platform.Sheet.HandsShort", "{count} hands."),
+                          { count: strike.handsHeld },
+                        )}
                       </span>
                     ) : null}
                   </div>
@@ -993,7 +1357,7 @@ export function CombatTab({
                     <div className="pf2e-strike__traits">
                       {splitTraits(strike.traits).map((trait) => (
                         <span className="pf2e-tag pf2e-tag--trait" key={trait}>
-                          {trait}
+                          {translateTrait(trait)}
                         </span>
                       ))}
                     </div>
@@ -1003,9 +1367,17 @@ export function CombatTab({
                   <button
                     type="button"
                     className="pf2e-strike-button pf2e-strike-button--attack"
-                    title={
-                      "Атака: /r 1d20" + signed(strike.attack) + " · " + strike.name
-                    }
+                    title={formatMessage(
+                      t(
+                        "PF2E.Platform.Sheet.AttackTitle",
+                        "Attack: {formula} · {name}",
+                      ),
+                      {
+                        formula:
+                          rollD20Prefix(actor, "attack") + signed(strike.attack),
+                        name: strike.displayName,
+                      },
+                    )}
                     onClick={() => rollAttack(strike, strike.attack, "")}
                     {...hotbarMacroProps(strikeMacro(strike, strike.attack, ""))}
                   >
@@ -1016,9 +1388,27 @@ export function CombatTab({
                   <button
                     type="button"
                     className="pf2e-strike-button pf2e-strike-button--map"
-                    title={"Второй удар: " + strikeMapLabel(attackMap, map)}
-                    onClick={() => rollAttack(strike, attackMap, "(2-й)")}
-                    {...hotbarMacroProps(strikeMacro(strike, attackMap, "(2-й)"))}
+                    title={formatMessage(
+                      t(
+                        "PF2E.Platform.Sheet.SecondAttack",
+                        "Second attack: {label}",
+                      ),
+                      { label: strikeMapLabel(attackMap, map) },
+                    )}
+                    onClick={() =>
+                      rollAttack(
+                        strike,
+                        attackMap,
+                        t("PF2E.Platform.Sheet.SecondSuffix", "(2nd)"),
+                      )
+                    }
+                    {...hotbarMacroProps(
+                      strikeMacro(
+                        strike,
+                        attackMap,
+                        t("PF2E.Platform.Sheet.SecondSuffix", "(2nd)"),
+                      ),
+                    )}
                   >
                     <span className="pf2e-strike-button__value">
                       {strikeMapLabel(attackMap, map)}
@@ -1027,9 +1417,27 @@ export function CombatTab({
                   <button
                     type="button"
                     className="pf2e-strike-button pf2e-strike-button--map"
-                    title={"Третий удар: " + strikeMapLabel(attackMap2, map2)}
-                    onClick={() => rollAttack(strike, attackMap2, "(3-й)")}
-                    {...hotbarMacroProps(strikeMacro(strike, attackMap2, "(3-й)"))}
+                    title={formatMessage(
+                      t(
+                        "PF2E.Platform.Sheet.ThirdAttack",
+                        "Third attack: {label}",
+                      ),
+                      { label: strikeMapLabel(attackMap2, map2) },
+                    )}
+                    onClick={() =>
+                      rollAttack(
+                        strike,
+                        attackMap2,
+                        t("PF2E.Platform.Sheet.ThirdSuffix", "(3rd)"),
+                      )
+                    }
+                    {...hotbarMacroProps(
+                      strikeMacro(
+                        strike,
+                        attackMap2,
+                        t("PF2E.Platform.Sheet.ThirdSuffix", "(3rd)"),
+                      ),
+                    )}
                   >
                     <span className="pf2e-strike-button__value">
                       {strikeMapLabel(attackMap2, map2)}
@@ -1038,32 +1446,71 @@ export function CombatTab({
                   <button
                     type="button"
                     className="pf2e-strike-button pf2e-strike-button--damage"
-                    title={"Урон: /r " + (strike.damage || "1d6")}
+                    title={formatMessage(
+                      t("PF2E.Platform.Sheet.DamageTitle", "Damage: {formula}"),
+                      { formula: "/r " + (strike.damage || "1d6") },
+                    )}
                     onClick={() =>
                       onRoll(
-                        "/r " + (strike.damage || "1d6") + " " + strike.name + " — урон",
+                        "/r " +
+                          (strike.damage || "1d6") +
+                          " " +
+                          strike.displayName +
+                          " " +
+                          t("PF2E.Platform.Sheet.DamageSuffix", "— damage"),
                         false,
                         "public",
                         {
                           type: "attack-card",
-                          name: strike.name,
+                          name: strike.displayName,
                           damageFormula: strike.damage || "1d6",
-                          description: strike.name + " — урон",
+                          damageType: strike.damageType || null,
+                          damageTraits: splitTraits(strike.traits),
+                          basicSave: false,
+                          description:
+                            strike.displayName +
+                            " " +
+                            t("PF2E.Platform.Sheet.DamageSuffix", "— damage"),
+                          notes: collectRollNotes("damage"),
                         },
                       )
                     }
                     {...hotbarMacroProps(damageMacro(strike))}
                   >
-                    <span className="pf2e-strike-button__label">Урон</span>
+                    <span className="pf2e-strike-button__label">
+                      {t("PF2E.Platform.Sheet.Damage", "Damage")}
+                    </span>
                     <span className="pf2e-strike-button__value">{strike.damage || "—"}</span>
                   </button>
+                  {critSpec ? (
+                    <button
+                      type="button"
+                      className="pf2e-strike-button pf2e-strike-button--crit"
+                      title={formatMessage(
+                        t(
+                          "PF2E.Platform.Sheet.CritTitle",
+                          "Critical damage: {formula}",
+                        ),
+                        { formula: "/r " + critSpec.fullExpression },
+                      )}
+                      onClick={() => rollCritical(strike, critSpec)}
+                      {...hotbarMacroProps(critMacro(strike, critSpec))}
+                    >
+                      <span className="pf2e-strike-button__label">
+                        {t("PF2E.Platform.Sheet.Crit", "Crit")}
+                      </span>
+                      <span className="pf2e-strike-button__value">
+                        {critSpec.extraCritFormula || "×2"}
+                      </span>
+                    </button>
+                  ) : null}
                 </div>
                 {editable && strike.source !== "weapon" ? (
                   <div className="pf2e-item-controls">
                     <button
                       type="button"
                       className="pf2e-icon-button"
-                      title="Изменить"
+                      title={t("PF2E.Platform.Sheet.Edit", "Edit")}
                       onClick={() => setEditor(strike)}
                     >
                       ✎
@@ -1071,7 +1518,7 @@ export function CombatTab({
                     <button
                       type="button"
                       className="pf2e-icon-button pf2e-icon-button--danger"
-                      title="Удалить"
+                      title={t("PF2E.Platform.Sheet.Delete", "Delete")}
                       onClick={() => removeStrike(strike)}
                     >
                       ✕
@@ -1085,8 +1532,14 @@ export function CombatTab({
       </ol>
 
       <SectionHeader
-        title="Действия и особенности"
-        hint="От черт и классовых особенностей"
+        title={t(
+          "PF2E.Platform.Sheet.ActionFeatures",
+          "Actions and Features",
+        )}
+        hint={t(
+          "PF2E.Platform.Sheet.FromFeatsHint",
+          "From feats and class features",
+        )}
         actions={
           editable ? (
             <button
@@ -1094,7 +1547,7 @@ export function CombatTab({
               className="pf2e-small-button"
               onClick={() => setActionEditor({ section: "encounter" })}
             >
-              + Добавить действие
+              {t("PF2E.Platform.Sheet.AddAction", "+ Add Action")}
             </button>
           ) : null
         }
@@ -1102,7 +1555,10 @@ export function CombatTab({
       <ol className="pf2e-actions-list">
         {actions.length === 0 ? (
           <p className="pf2e-empty">
-            Действий от черт и особенностей пока нет.
+            {t(
+              "PF2E.Platform.Sheet.NoFeatureActions",
+              "No actions from feats and features yet.",
+            )}
           </p>
         ) : (
           actions.map((action) => (
@@ -1112,14 +1568,16 @@ export function CombatTab({
                 <div className="pf2e-action__name">
                   {action.name}
                   {action.id === "base-action-raise-a-shield" && heldShield?.raised ? (
-                    <span className="pf2e-tag pf2e-tag--secondary">поднят</span>
+                    <span className="pf2e-tag pf2e-tag--secondary">
+                      {t("PF2E.Platform.Sheet.Raised", "raised")}
+                    </span>
                   ) : null}
                 </div>
                 {action.traits ? (
                   <div className="pf2e-action__traits">
                     {splitTraits(action.traits).map((trait) => (
                       <span className="pf2e-tag pf2e-tag--trait" key={trait}>
-                        {trait}
+                        {translateTrait(trait)}
                       </span>
                     ))}
                   </div>
@@ -1132,7 +1590,7 @@ export function CombatTab({
                 <button
                   type="button"
                   className="pf2e-icon-button"
-                  title="Отправить в чат"
+                  title={t("PF2E.Platform.Sheet.SendToChat", "Send to chat")}
                   onClick={() => onRoll(action.name, true)}
                   {...hotbarMacroProps({
                     type: "action",
@@ -1144,7 +1602,7 @@ export function CombatTab({
                     plain: true,
                   })}
                 >
-                  💬
+                  <UiIcon name="chat" size={14} />
                 </button>
                 {action.id === "base-action-raise-a-shield" ? (
                   <button
@@ -1154,20 +1612,25 @@ export function CombatTab({
                     }
                     title={
                       heldShield?.raised
-                        ? "Опустить щит"
-                        : "Поднять щит (бонус к КБ)"
+                        ? t("PF2E.Platform.Sheet.LowerShield", "Lower shield")
+                        : t(
+                            "PF2E.Platform.Sheet.RaiseShield",
+                            "Raise shield (AC bonus)",
+                          )
                     }
                     disabled={!editable}
                     onClick={toggleShieldRaised}
                   >
-                    {heldShield?.raised ? "Опустить" : "Поднять"}
+                    {heldShield?.raised
+                      ? t("PF2E.Platform.Sheet.Lower", "Lower")
+                      : t("PF2E.Platform.Sheet.Raise", "Raise")}
                   </button>
                 ) : editable ? (
                   <>
                     <button
                       type="button"
                       className="pf2e-icon-button"
-                      title="Изменить"
+                      title={t("PF2E.Platform.Sheet.Edit", "Edit")}
                       onClick={() => setActionEditor(action)}
                     >
                       ✎
@@ -1175,7 +1638,7 @@ export function CombatTab({
                     <button
                       type="button"
                       className="pf2e-icon-button pf2e-icon-button--danger"
-                      title="Удалить"
+                      title={t("PF2E.Platform.Sheet.Delete", "Delete")}
                       onClick={() => removeAction(action)}
                     >
                       ✕
@@ -1189,12 +1652,18 @@ export function CombatTab({
       </ol>
 
       <SectionHeader
-        title="Переключатели"
-        hint="Опции правил (RollOption)"
+        title={t("PF2E.Platform.Sheet.Toggles", "Toggles")}
+        hint={t(
+          "PF2E.Platform.Sheet.RollOptions",
+          "Rule options (RollOption)",
+        )}
       />
       {toggles.length === 0 ? (
         <p className="pf2e-empty">
-          У этого персонажа нет включаемых эффектов.
+          {t(
+            "PF2E.Platform.Sheet.NoToggles",
+            "This character has no toggleable effects.",
+          )}
         </p>
       ) : (
         <ul className="pf2e-toggle-list">
@@ -1219,10 +1688,20 @@ export function CombatTab({
         </ul>
       )}
 
-      <SectionHeader title="Оружие" hint="В руках / надето / в рюкзаке" />
+      <SectionHeader
+        title={t("PF2E.Platform.Sheet.Weapons", "Weapons")}
+        hint={t(
+          "PF2E.Platform.Sheet.WeaponsHint",
+          "Held / worn / stowed",
+        )}
+      />
       <ul className="pf2e-simple-list">
         {(system.inventory?.items || []).filter((item) => item.type === "weapon").length === 0
-          ? <li className="pf2e-empty">Оружия нет.</li>
+          ? (
+            <li className="pf2e-empty">
+              {t("PF2E.Platform.Sheet.NoWeapons", "No weapons.")}
+            </li>
+          )
           : (system.inventory?.items || [])
               .filter((item) => item.type === "weapon")
               .map((item) => {
@@ -1233,7 +1712,16 @@ export function CombatTab({
                   <li className="pf2e-simple-row" key={item.id}>
                     <span className="pf2e-simple-row__name">{item.name}</span>
                     <span className="pf2e-simple-row__meta">
-                      {item.quantity} шт. · масса {item.bulk === "L" ? "L" : item.bulk}
+                      {formatMessage(
+                        t(
+                          "PF2E.Platform.Sheet.QuantityBulk",
+                          "{count} × · Bulk {bulk}",
+                        ),
+                        {
+                          count: item.quantity,
+                          bulk: item.bulk === "L" ? "L" : item.bulk,
+                        },
+                      )}
                     </span>
                     <span
                       className={
@@ -1241,7 +1729,7 @@ export function CombatTab({
                         (item.carried === "held" ? " pf2e-carried-badge--held" : "")
                       }
                     >
-                      {carried.label}
+                      {t(carried.labelKey, carried.label)}
                     </span>
                   </li>
                 );
@@ -1251,7 +1739,11 @@ export function CombatTab({
       {editor ? (
         <EntryEditorModal
           kind="strike"
-          title={editor.id ? "Изменить атаку" : "Новая атака"}
+          title={
+            editor.id
+              ? t("PF2E.Platform.Sheet.EditAttack", "Edit Attack")
+              : t("PF2E.Platform.Sheet.NewAttack", "New Attack")
+          }
           initial={editor}
           onSave={saveStrike}
           onClose={() => setEditor(null)}
@@ -1261,7 +1753,11 @@ export function CombatTab({
       {actionEditor ? (
         <EntryEditorModal
           kind="action"
-          title={actionEditor.id ? "Изменить действие" : "Новое действие"}
+          title={
+            actionEditor.id
+              ? t("PF2E.Platform.Sheet.EditAction", "Edit Action")
+              : t("PF2E.Platform.Sheet.NewAction", "New Action")
+          }
           initial={actionEditor}
           onSave={saveAction}
           onClose={() => setActionEditor(null)}
@@ -1294,10 +1790,12 @@ function carriedBadge(item) {
 export function InventoryTab({
   system,
   items,
+  actor,
   editable,
   updateSystem,
   onItemsChange,
 }) {
+  const { t, language } = useTranslation();
   const [editor, setEditor] = useState(null);
   const [expandedId, setExpandedId] = useState("");
   const [sheetItem, setSheetItem] = useState(null);
@@ -1359,7 +1857,7 @@ export function InventoryTab({
   };
 
   const removeItem = (item) => {
-    commitItems(allItems.filter((entry) => entry.id !== item.id));
+    commitItems(cascadeRemoveGrantedItems(allItems, item.id));
   };
 
   const patchItem = (item, patch) => {
@@ -1403,10 +1901,10 @@ export function InventoryTab({
     <section className="pf2e-tab pf2e-tab--inventory">
       <div className="pf2e-coinage">
         {[
-          ["pp", "ПМ"],
-          ["gp", "ЗМ"],
-          ["sp", "СМ"],
-          ["cp", "ММ"],
+          ["pp", t("PF2E.Platform.Sheet.CoinPP", "PP")],
+          ["gp", t("PF2E.Platform.Sheet.CoinGP", "GP")],
+          ["sp", t("PF2E.Platform.Sheet.CoinSP", "SP")],
+          ["cp", t("PF2E.Platform.Sheet.CoinCP", "CP")],
         ].map(([key, label]) => (
           <label className="pf2e-coin" key={key}>
             <span className="pf2e-coin__label">{label}</span>
@@ -1422,20 +1920,28 @@ export function InventoryTab({
       </div>
 
       <SectionHeader
-        title="Экипировка"
-        hint={physicalItems.length + " предмет(ов) · масса " + bulk}
+        title={t("PF2E.Platform.Sheet.Equipment", "Equipment")}
+        hint={formatMessage(
+          t(
+            "PF2E.Platform.Sheet.ItemCountBulk",
+            "{count} item(s) · Bulk {bulk}",
+          ),
+          { count: physicalItems.length, bulk },
+        )}
         actions={
           editable ? (
             <button type="button" className="pf2e-small-button" onClick={() => setEditor({})}>
-              + Добавить предмет
+              {t("PF2E.Platform.Sheet.AddItem", "+ Add Item")}
             </button>
           ) : null
         }
       />
 
       <p className="pf2e-muted pf2e-inventory-hint">
-        Перетащите предмет из компендиума на лист персонажа. Оружие в руках
-        автоматически появляется во вкладке «Бой».
+        {t(
+          "PF2E.Platform.Sheet.InventoryHint",
+          "Drag an item from the compendium onto the character sheet. Weapons in hand automatically appear in the Combat tab.",
+        )}
       </p>
 
       <div className="pf2e-inventory-groups">
@@ -1447,13 +1953,15 @@ export function InventoryTab({
             <section className="pf2e-inventory-group" key={group.id}>
               <header className="pf2e-inventory-group__header">
                 <span className="pf2e-inventory-group__icon" aria-hidden="true">
-                  {group.icon}
+                   <UiIcon name={group.icon} size={14} />
                 </span>
-                <span>{group.label}</span>
+                <span>{t(group.labelKey, group.label)}</span>
                 <span className="pf2e-section-header__count">{entries.length}</span>
               </header>
               {entries.length === 0 ? (
-                <p className="pf2e-empty pf2e-empty--small">Пусто.</p>
+                <p className="pf2e-empty pf2e-empty--small">
+                  {t("PF2E.Platform.Sheet.Empty", "Empty.")}
+                </p>
               ) : (
                 <ul className="pf2e-inventory-list">
                   {entries.map((item) => {
@@ -1472,7 +1980,15 @@ export function InventoryTab({
                       >
                         <span className="pf2e-inventory-item__img" aria-hidden="true">
                           {item.img ? (
-                            <img src={item.img} alt="" loading="lazy" />
+                            <img
+                              src={resolveIconPath(item.img, {
+                                type: item.type,
+                                traits: item.traits,
+                              })}
+                              alt=""
+                              loading="lazy"
+                              onError={handleIconError}
+                            />
                           ) : (
                             group.icon
                           )}
@@ -1481,7 +1997,10 @@ export function InventoryTab({
                           <button
                             type="button"
                             className="pf2e-inventory-item__name pf2e-item-name--button"
-                            title="Показать или скрыть описание"
+                            title={t(
+                              "PF2E.Platform.Sheet.ShowDescription",
+                              "Show or hide the description",
+                            )}
                             aria-expanded={expandedId === item.id}
                             onClick={() =>
                               setExpandedId((current) =>
@@ -1492,16 +2011,35 @@ export function InventoryTab({
                             {item.name}
                             {Number(item.level) > 0 ? (
                               <span className="pf2e-inventory-item__level">
-                                ур. {item.level}
+                                {formatMessage(
+                                  t(
+                                    "PF2E.Platform.Sheet.ItemLevelShort",
+                                    "lvl {level}",
+                                  ),
+                                  { level: item.level },
+                                )}
                               </span>
                             ) : null}
                           </button>
                           <div className="pf2e-inventory-item__meta">
-                            <span>{bulkLabel(item.bulk)} масса</span>
+                            <span>
+                              {formatMessage(
+                                t(
+                                  "PF2E.Platform.Sheet.BulkMass",
+                                  "Bulk {bulk}",
+                                ),
+                                { bulk: bulkLabel(item.bulk) },
+                              )}
+                            </span>
                             <span>×{item.quantity}</span>
-                            {item.damage ? <span>{item.damage} {iwrLabel(item.damageType)}</span> : null}
+                            {item.damage ? (
+                              <span>
+                                {item.damage}{" "}
+                                {iwrLabel(item.damageType, language)}
+                              </span>
+                            ) : null}
                             <span className={"pf2e-carried-badge pf2e-carried-badge--" + carried.value}>
-                              {carried.label}
+                              {t(carried.labelKey, carried.label)}
                             </span>
                           </div>
                           {item.traits ? (
@@ -1510,13 +2048,13 @@ export function InventoryTab({
                                 .slice(0, 5)
                                 .map((trait) => (
                                   <span className="pf2e-tag pf2e-tag--trait" key={trait}>
-                                    {trait}
+                                    {translateTrait(trait)}
                                   </span>
                                 ))}
                             </div>
                           ) : null}
                           {expandedId === item.id ? (
-                            <InlineDescription text={item.description} />
+                            <InlineDescription text={item.description} actor={actor} />
                           ) : null}
                         </div>
                         <div className="pf2e-inventory-item__controls">
@@ -1524,25 +2062,42 @@ export function InventoryTab({
                             className="pf2e-input pf2e-carried-select"
                             value={item.carried || "stowed"}
                             disabled={!editable}
-                            title="Статус ношения предмета"
-                            aria-label={"Ношение: " + item.name}
+                            title={t(
+                              "PF2E.Platform.Sheet.CarriedTitle",
+                              "Item carried status",
+                            )}
+                            aria-label={formatMessage(
+                              t(
+                                "PF2E.Platform.Sheet.CarriedAria",
+                                "Carried: {name}",
+                              ),
+                              { name: item.name },
+                            )}
                             onChange={(event) => setCarried(item, event.target.value)}
                           >
                             {CARRIED_STATUSES.map((status) => (
                               <option key={status.value} value={status.value}>
-                                {status.label}
+                                {t(status.labelKey, status.label)}
                               </option>
                             ))}
                           </select>
                           {item.type === "shield" && item.carried === "held" ? (
-                            <label className="pf2e-raised-toggle" title="Поднят ли щит">
+                            <label
+                              className="pf2e-raised-toggle"
+                              title={t(
+                                "PF2E.Platform.Sheet.ShieldRaisedToggle",
+                                "Whether the shield is raised",
+                              )}
+                            >
                               <input
                                 type="checkbox"
                                 checked={Boolean(item.raised)}
                                 disabled={!editable}
                                 onChange={() => toggleItem(item, "raised")}
                               />
-                              <span>Поднят</span>
+                              <span>
+                                {t("PF2E.Platform.Sheet.RaisedShort", "Raised")}
+                              </span>
                             </label>
                           ) : null}
                           {showHands ? (
@@ -1550,12 +2105,25 @@ export function InventoryTab({
                               className="pf2e-input pf2e-hands-select"
                               value={Math.max(1, Number(item.handsHeld) || 1)}
                               disabled={!editable}
-                              title="Сколько рук занимает предмет"
-                              aria-label={"Занятые руки: " + item.name}
+                              title={t(
+                                "PF2E.Platform.Sheet.HandsTitle",
+                                "How many hands the item occupies",
+                              )}
+                              aria-label={formatMessage(
+                                t(
+                                  "PF2E.Platform.Sheet.HandsAria",
+                                  "Occupied hands: {name}",
+                                ),
+                                { name: item.name },
+                              )}
                               onChange={(event) => setHands(item, event.target.value)}
                             >
-                              <option value="1">1 рука</option>
-                              <option value="2">2 руки</option>
+                              <option value="1">
+                                {t("PF2E.Platform.Sheet.OneHand", "1 hand")}
+                              </option>
+                              <option value="2">
+                                {t("PF2E.Platform.Sheet.TwoHands", "2 hands")}
+                              </option>
                             </select>
                           ) : null}
                           {editable ? (
@@ -1563,7 +2131,11 @@ export function InventoryTab({
                               <button
                                 type="button"
                                 className={"pf2e-check" + (item.invested ? " pf2e-check--on" : "")}
-                                title={item.invested ? "Изъять инвеституру" : "Инвестировать"}
+                                title={
+                                  item.invested
+                                    ? t("PF2E.Platform.Sheet.Divest", "Divest")
+                                    : t("PF2E.Platform.Sheet.Invest", "Invest")
+                                }
                                 onClick={() => toggleItem(item, "invested")}
                               >
                                 {item.invested ? "✓" : ""}
@@ -1571,7 +2143,10 @@ export function InventoryTab({
                               <button
                                 type="button"
                                 className="pf2e-icon-button"
-                                title="Изменить (карточка предмета)"
+                                title={t(
+                                  "PF2E.Platform.Sheet.EditItem",
+                                  "Edit (item sheet)",
+                                )}
                                 onClick={() => setSheetItem(item)}
                               >
                                 ✎
@@ -1579,7 +2154,10 @@ export function InventoryTab({
                               <button
                                 type="button"
                                 className="pf2e-icon-button pf2e-icon-button--danger"
-                                title="Удалить"
+                                title={t(
+                                  "PF2E.Platform.Sheet.Delete",
+                                  "Delete",
+                                )}
                                 onClick={() => removeItem(item)}
                               >
                                 ✕
@@ -1598,7 +2176,10 @@ export function InventoryTab({
       </div>
 
       <div className="pf2e-encumbrance pf2e-encumbrance--bottom">
-        <div className="pf2e-encumbrance__bar" title="Полоса нагрузки">
+        <div
+          className="pf2e-encumbrance__bar"
+          title={t("PF2E.Platform.Sheet.EncumbranceBar", "Encumbrance bar")}
+        >
           <span
             className={"pf2e-encumbrance__fill pf2e-encumbrance__fill--" + encumbrance.state}
             style={{
@@ -1615,14 +2196,30 @@ export function InventoryTab({
             "pf2e-encumbrance__label pf2e-encumbrance__label--" + encumbrance.state
           }
         >
-          {encumbrance.state === "overloaded" ? "Перегружен" : encumbrance.label}:{" "}
-          {bulk} / {encumbrance.limit} (макс. {encumbrance.max})
+          {formatMessage(
+            t(
+              "PF2E.Platform.Sheet.EncumbranceValue",
+              "{state}: {bulk} / {limit} (Max {max})",
+            ),
+            {
+              state:
+                encumbrance.state === "overloaded"
+                  ? t("PF2E.Platform.Sheet.Overloaded", "Overloaded")
+                  : encumbrance.state === "encumbered"
+                    ? t("PF2E.Platform.Sheet.Encumbered", "Encumbered")
+                    : t("PF2E.Platform.Sheet.Normal", "Normal"),
+              bulk,
+              limit: encumbrance.limit,
+              max: encumbrance.max,
+            },
+          )}
         </span>
       </div>
 
       {sheetItem ? (
         <ItemSheetModal
           item={sheetItem}
+          actor={actor}
           canEdit={editable}
           onEdit={(entry) => setEditor({ ...entry, bulk: String(entry.bulk) })}
           onClose={() => setSheetItem(null)}
@@ -1632,7 +2229,11 @@ export function InventoryTab({
       {editor ? (
         <EntryEditorModal
           kind="item"
-          title={editor.id ? "Изменить предмет" : "Новый предмет"}
+          title={
+            editor.id
+              ? t("PF2E.Platform.Sheet.EditItemTitle", "Edit Item")
+              : t("PF2E.Platform.Sheet.NewItem", "New Item")
+          }
           initial={editor}
           onSave={saveItem}
           onClose={() => setEditor(null)}
@@ -1645,12 +2246,25 @@ export function InventoryTab({
 // ----------------------------------------------------------------- Actions
 
 const ACTION_SECTIONS = [
-  { id: "encounter", label: "Столкновение" },
-  { id: "exploration", label: "Исследование" },
-  { id: "downtime", label: "Свободное время" },
+  {
+    id: "encounter",
+    label: "Столкновение",
+    labelKey: "PF2E.Platform.Sheet.ActionEncounter",
+  },
+  {
+    id: "exploration",
+    label: "Исследование",
+    labelKey: "PF2E.Platform.Sheet.ActionExploration",
+  },
+  {
+    id: "downtime",
+    label: "Свободное время",
+    labelKey: "PF2E.Platform.Sheet.ActionDowntime",
+  },
 ];
 
 export function ActionsTab({ system, actor, editable, updateSystem, onRoll }) {
+  const { t } = useTranslation();
   const [section, setSection] = useState("encounter");
   const [editor, setEditor] = useState(null);
 
@@ -1684,7 +2298,11 @@ export function ActionsTab({ system, actor, editable, updateSystem, onRoll }) {
 
   return (
     <section className="pf2e-tab pf2e-tab--actions">
-      <nav className="pf2e-subnav" role="tablist" aria-label="Типы действий">
+      <nav
+        className="pf2e-subnav"
+        role="tablist"
+        aria-label={t("PF2E.Platform.Sheet.ActionTypesAria", "Action types")}
+      >
         {ACTION_SECTIONS.map((entry) => (
           <button
             key={entry.id}
@@ -1694,7 +2312,7 @@ export function ActionsTab({ system, actor, editable, updateSystem, onRoll }) {
             className={"pf2e-subnav__tab" + (section === entry.id ? " pf2e-subnav__tab--active" : "")}
             onClick={() => setSection(entry.id)}
           >
-            {entry.label}
+            {t(entry.labelKey, entry.label)}
             <span className="pf2e-subnav__count">
               {(system.actions?.[entry.id] || []).length}
             </span>
@@ -1703,7 +2321,11 @@ export function ActionsTab({ system, actor, editable, updateSystem, onRoll }) {
       </nav>
 
       <SectionHeader
-        title={ACTION_SECTIONS.find((entry) => entry.id === section)?.label || "Действия"}
+        title={t(
+          ACTION_SECTIONS.find((entry) => entry.id === section)?.labelKey,
+          ACTION_SECTIONS.find((entry) => entry.id === section)?.label ||
+            "Actions",
+        )}
         actions={
           editable ? (
             <button
@@ -1711,7 +2333,7 @@ export function ActionsTab({ system, actor, editable, updateSystem, onRoll }) {
               className="pf2e-small-button"
               onClick={() => setEditor({ section })}
             >
-              + Добавить действие
+              {t("PF2E.Platform.Sheet.AddAction", "+ Add Action")}
             </button>
           ) : null
         }
@@ -1719,7 +2341,12 @@ export function ActionsTab({ system, actor, editable, updateSystem, onRoll }) {
 
       <ol className="pf2e-actions-list">
         {entries.length === 0 ? (
-          <p className="pf2e-empty">Действий в этом разделе нет.</p>
+          <p className="pf2e-empty">
+            {t(
+              "PF2E.Platform.Sheet.NoActionsSection",
+              "No actions in this section.",
+            )}
+          </p>
         ) : (
           entries.map((action) => (
             <li className="pf2e-action" key={action.id}>
@@ -1730,7 +2357,7 @@ export function ActionsTab({ system, actor, editable, updateSystem, onRoll }) {
                   <div className="pf2e-action__traits">
                     {splitTraits(action.traits).map((trait) => (
                       <span className="pf2e-tag pf2e-tag--trait" key={trait}>
-                        {trait}
+                        {translateTrait(trait)}
                       </span>
                     ))}
                   </div>
@@ -1743,7 +2370,7 @@ export function ActionsTab({ system, actor, editable, updateSystem, onRoll }) {
                 <button
                   type="button"
                   className="pf2e-icon-button"
-                  title="Отправить в чат"
+                  title={t("PF2E.Platform.Sheet.SendToChat", "Send to chat")}
                   onClick={() => onRoll(action.name, true)}
                   {...hotbarMacroProps({
                     type: "action",
@@ -1755,14 +2382,14 @@ export function ActionsTab({ system, actor, editable, updateSystem, onRoll }) {
                     plain: true,
                   })}
                 >
-                  💬
+                  <UiIcon name="chat" size={14} />
                 </button>
                 {editable ? (
                   <>
                     <button
                       type="button"
                       className="pf2e-icon-button"
-                      title="Изменить"
+                      title={t("PF2E.Platform.Sheet.Edit", "Edit")}
                       onClick={() => setEditor({ ...action, section })}
                     >
                       ✎
@@ -1770,7 +2397,7 @@ export function ActionsTab({ system, actor, editable, updateSystem, onRoll }) {
                     <button
                       type="button"
                       className="pf2e-icon-button pf2e-icon-button--danger"
-                      title="Удалить"
+                      title={t("PF2E.Platform.Sheet.Delete", "Delete")}
                       onClick={() => removeAction(action)}
                     >
                       ✕
@@ -1786,7 +2413,11 @@ export function ActionsTab({ system, actor, editable, updateSystem, onRoll }) {
       {editor ? (
         <EntryEditorModal
           kind="action"
-          title={editor.id ? "Изменить действие" : "Новое действие"}
+          title={
+            editor.id
+              ? t("PF2E.Platform.Sheet.EditAction", "Edit Action")
+              : t("PF2E.Platform.Sheet.NewAction", "New Action")
+          }
           initial={editor}
           onSave={saveAction}
           onClose={() => setEditor(null)}
@@ -1799,26 +2430,33 @@ export function ActionsTab({ system, actor, editable, updateSystem, onRoll }) {
 // ------------------------------------------------------------------ Spells
 
 function spellcastingTypeLabel(value) {
+  const entry = SPELLCASTING_TYPES.find((type) => type.value === value);
   return (
-    SPELLCASTING_TYPES.find((entry) => entry.value === value)?.label ||
+    (entry && translate(entry.labelKey, entry.label)) ||
     value ||
-    "Заклинания"
+    translate("PF2E.Platform.Library.Category.Spells", "Spells")
   );
 }
 
 function spellcastingTraditionLabel(value) {
-  return (
-    SPELLCASTING_TRADITIONS.find((entry) => entry.value === value)?.label ||
-    value ||
-    "—"
+  const entry = SPELLCASTING_TRADITIONS.find(
+    (tradition) => tradition.value === value,
   );
+  return (entry && translate(entry.labelKey, entry.label)) || value || "—";
 }
 
 function spellRankLabel(rank) {
   if (rank === "cantrip" || Number(rank) === 0) {
-    return "Чары";
+    return translate("PF2E.Platform.Sheet.SpellRankCantrip", "Cantrip");
   }
-  return SPELL_RANKS.find((entry) => entry.value === String(rank))?.label || rank + "-й круг";
+  const entry = SPELL_RANKS.find((value) => value.value === String(rank));
+  return (
+    (entry && translate(entry.labelKey, entry.label)) ||
+    formatMessage(
+      translate("PF2E.Platform.Sheet.SpellRankDynamic", "Rank {rank}"),
+      { rank },
+    )
+  );
 }
 
 function spellRankOf(spell) {
@@ -1839,8 +2477,11 @@ function groupSpellsByRank(spells) {
   return [...map.entries()].sort((a, b) => a[0] - b[0]);
 }
 
-function spellChatText(spell, stats) {
-  const rank = spellRankOf(spell);
+function spellChatText(spell, stats, castRank) {
+  const rank =
+    castRank !== undefined && castRank !== null
+      ? Number(castRank)
+      : spellRankOf(spell);
   const attack =
     spell.spellAttack !== null && spell.spellAttack !== undefined
       ? spell.spellAttack
@@ -1850,18 +2491,46 @@ function spellChatText(spell, stats) {
       ? spell.spellDC
       : stats.spellDC;
   const actions = spell.system?.time?.value || spell.actions || "";
-  const traits = splitTraits(spell.traits).slice(0, 6).join(", ");
+  const traits = splitTraits(spell.traits)
+    .slice(0, 6)
+    .map((trait) => translateTrait(trait))
+    .join(", ");
   const description = plainDescription(spell.description);
+  const baseRank = spellRankOf(spell);
+  const heightenedMark =
+    rank > baseRank
+      ? " " +
+        formatMessage(
+          translate(
+            "PF2E.Platform.Sheet.SpellHeightened",
+            "(heightened from rank {rank})",
+          ),
+          { rank: baseRank },
+        )
+      : "";
   return [
-    "✦ " + spell.name + " · " + spellRankLabel(rank),
+    "✦ " + spell.name + " · " + spellRankLabel(rank) + heightenedMark,
     [
-      actions ? "Действия: " + actions : "",
+      actions
+        ? formatMessage(
+            translate("PF2E.Platform.Sheet.SpellActions", "Actions: {actions}"),
+            { actions },
+          )
+        : "",
       "DC " + dc,
-      "Атака " + signed(attack),
+      formatMessage(
+        translate("PF2E.Platform.Sheet.SpellAttackLine", "Attack {value}"),
+        { value: signed(attack) },
+      ),
     ]
       .filter(Boolean)
       .join(" · "),
-    traits ? "Черты: " + traits : "",
+    traits
+      ? formatMessage(
+          translate("PF2E.Platform.Sheet.TraitsLine", "Traits: {traits}"),
+          { traits },
+        )
+      : "",
     description,
   ]
     .filter(Boolean)
@@ -1994,25 +2663,55 @@ function writeSpellSlots(entry, slots) {
 }
 
 /** Interactive chat payload for a spell card (Step 5.6). */
-function spellCardPayload(spell, stats) {
+function spellCardPayload(spell, stats, language, castRank) {
   const system = spell && spell.system ? spell.system : {};
+  const rank =
+    castRank !== undefined && castRank !== null
+      ? Number(castRank)
+      : spellRankOf(spell);
   const saveType = String(
     system.defense && system.defense.save ? system.defense.save.statistic : "",
   ).toLowerCase();
-  const damageParts = Object.values(system.damage || {})
-    .filter(
-      (node) =>
-        node && typeof node.formula === "string" && node.formula.trim() !== "",
-    )
-    .map((node) => node.formula.trim() + (node.type ? " " + iwrLabel(node.type) : ""));
+  const damageNodes = Object.values(system.damage || {}).filter(
+    (node) =>
+      node && typeof node.formula === "string" && node.formula.trim() !== "",
+  );
+  const damageParts = damageNodes.map(
+    (node) =>
+      node.formula.trim() +
+      (node.type ? " " + iwrLabel(node.type, language) : ""),
+  );
+  // Step 7.2: the first typed damage node is the card's primary IWR type.
+  const primaryDamage = damageNodes.find(
+    (node) => typeof node.type === "string" && node.type.trim() !== "",
+  );
+  // Phase 11.5: auto-heightening. The core module computes the heightened
+  // formula for the cast rank; the card carries the cast rank so the chat can
+  // label the spell accordingly.
+  const heightened = AdvancedMechanics.heightenSpellDamage(spell, rank);
+  const heightenedFormula =
+    heightened.heightened && heightened.formula
+      ? heightened.formula.trim() +
+        (heightened.damageType && heightened.damageType !== "untyped"
+          ? " " + iwrLabel(heightened.damageType, language)
+          : "")
+      : null;
   return {
     type: "spell-card",
     spellId: spell.id,
     name: spell.name,
     dc: Number(spell.spellDC ?? stats.spellDC) || 0,
     saveType: ["fortitude", "reflex", "will"].includes(saveType) ? saveType : null,
-    damageFormula: damageParts.join(" + ") || null,
+    basicSave: Boolean(system.defense && system.defense.save && system.defense.save.basic),
+    damageFormula: heightenedFormula || damageParts.join(" + ") || null,
+    damageType: heightened.heightened
+      ? String(heightened.damageType).toLowerCase()
+      : primaryDamage
+        ? String(primaryDamage.type).trim().toLowerCase()
+        : null,
+    damageTraits: Array.from(spellTraitSet(spell)).slice(0, 20),
     description: plainDescription(spell.description).slice(0, 2000),
+    castRank: rank,
   };
 }
 
@@ -2021,7 +2720,14 @@ function spellAttackFormula(spell, stats) {
     spell.spellAttack !== null && spell.spellAttack !== undefined
       ? spell.spellAttack
       : stats.spellAttack;
-  return "/r 1d20" + signed(attack) + " " + spell.name + " — атака заклинанием";
+  return (
+    "/r 1d20" +
+    signed(attack) +
+    " " +
+    spell.name +
+    " " +
+    translate("PF2E.Platform.Sheet.SpellAttackSuffix", "— spell attack")
+  );
 }
 
 function SpellcastingEntryCard({
@@ -2039,6 +2745,7 @@ function SpellcastingEntryCard({
   onDeleteSpell,
   onFocusSpend,
 }) {
+  const { t, language } = useTranslation();
   const stats = spellcastingStats(system, entry);
   // Step 6.3.1: Focus sets use a single flat list and the shared Focus pool.
   const isFocusEntry = isFocusSpellcastingEntry(entry);
@@ -2203,15 +2910,19 @@ function SpellcastingEntryCard({
     setExpanded((current) => ({ ...current, [key]: !current[key] }));
   };
 
-  const sendSpellCard = (spell) => {
+  const sendSpellCard = (spell, castRank) => {
     if (typeof onRoll !== "function" || !spell) {
       return;
     }
+    const rank =
+      castRank !== undefined && castRank !== null
+        ? Number(castRank)
+        : spellRankOf(spell);
     onRoll(
-      spellChatText(spell, stats),
+      spellChatText(spell, stats, rank),
       false,
       "public",
-      spellCardPayload(spell, stats),
+      spellCardPayload(spell, stats, language, rank),
     );
   };
 
@@ -2220,14 +2931,14 @@ function SpellcastingEntryCard({
     const rank = spellRankOf(spell);
     // Step 6.3: cantrips are infinite and focus spells use the global pool.
     if (rank === 0) {
-      sendSpellCard(spell);
+      sendSpellCard(spell, rank);
       return;
     }
     if (isFocusSpell(spell)) {
       if (focusAvailable <= 0) {
         return;
       }
-      sendSpellCard(spell);
+      sendSpellCard(spell, rank);
       if (typeof onFocusSpend === "function") {
         onFocusSpend(1);
       }
@@ -2237,7 +2948,7 @@ function SpellcastingEntryCard({
     if (!slot || slot.value <= 0) {
       return;
     }
-    sendSpellCard(spell);
+    sendSpellCard(spell, rank);
     patchSlot(rank, { value: Math.max(0, slot.value - 1) });
   };
 
@@ -2248,13 +2959,13 @@ function SpellcastingEntryCard({
   const castFocusEntrySpell = (spell) => {
     const rank = spellRankOf(spell);
     if (rank === 0) {
-      sendSpellCard(spell);
+      sendSpellCard(spell, rank);
       return;
     }
     if (focusAvailable <= 0) {
       return;
     }
-    sendSpellCard(spell);
+    sendSpellCard(spell, rank);
     if (typeof onFocusSpend === "function") {
       onFocusSpend(focusSpellPointCost(rank));
     }
@@ -2277,17 +2988,17 @@ function SpellcastingEntryCard({
       if (focusAvailable <= 0) {
         return;
       }
-      sendSpellCard(spell);
+      sendSpellCard(spell, rank);
       if (typeof onFocusSpend === "function") {
         onFocusSpend(1);
       }
       return;
     }
     if (spellRankOf(spell) === 0) {
-      sendSpellCard(spell);
+      sendSpellCard(spell, rank);
       return;
     }
-    sendSpellCard(spell);
+    sendSpellCard(spell, rank);
     patchSlot(rank, {
       prepared: slot.prepared.map((entrySlot, entryIndex) =>
         entryIndex === index ? { ...prepared, expended: true } : entrySlot,
@@ -2347,19 +3058,34 @@ function SpellcastingEntryCard({
     const showCastButton = isFocusEntry || cantrip || focusSpell || !isPrepared;
     const castTitle = isFocusEntry
       ? cantrip
-        ? "Сотворить заговор (не тратит фокус)"
+        ? t(
+            "PF2E.Platform.Sheet.CastCantripFocus",
+            "Cast cantrip (no Focus Point)",
+          )
         : focusAvailable > 0
-          ? "Сотворить (тратит 1 очко фокуса)"
-          : "Нет очков фокуса"
+          ? t(
+              "PF2E.Platform.Sheet.CastFocus",
+              "Cast (spends 1 Focus Point)",
+            )
+          : t("PF2E.Platform.Sheet.NoFocusPoints", "No Focus Points")
       : cantrip
-        ? "Сотворить заговор (не тратит ячейки)"
+        ? t(
+            "PF2E.Platform.Sheet.CastCantripSlots",
+            "Cast cantrip (no spell slot)",
+          )
         : focusSpell
           ? focusAvailable > 0
-            ? "Сотворить (тратит 1 очко фокуса)"
-            : "Нет очков фокуса"
+            ? t(
+                "PF2E.Platform.Sheet.CastFocus",
+                "Cast (spends 1 Focus Point)",
+              )
+            : t("PF2E.Platform.Sheet.NoFocusPoints", "No Focus Points")
           : canCast
-            ? "Сотворить заклинание"
-            : "Нет свободных ячеек этого круга";
+            ? t("PF2E.Platform.Sheet.CastSpell", "Cast spell")
+            : t(
+                "PF2E.Platform.Sheet.NoSpellSlots",
+                "No available slots of this rank",
+              );
     const spellCardMacro = {
       type: "spell",
       actorId,
@@ -2372,7 +3098,10 @@ function SpellcastingEntryCard({
       type: "spell",
       actorId,
       actionId: spell.id + ":attack",
-      name: spell.name + " (атака)",
+      name: formatMessage(
+        t("PF2E.Platform.Sheet.AttackMacroName", "{name} (attack)"),
+        { name: spell.name },
+      ),
       icon: spell.img || null,
       text: spellAttackFormula(spell, stats),
     };
@@ -2396,12 +3125,23 @@ function SpellcastingEntryCard({
         <button
           type="button"
           className="pf2e-spell__img"
-          title="Отправить карточку заклинания в чат"
+          title={t(
+            "PF2E.Platform.Sheet.SendSpellCard",
+            "Send the spell card to chat",
+          )}
           onClick={() => sendSpellCard(spell)}
           {...hotbarMacroProps(spellCardMacro)}
         >
           {spell.img ? (
-            <img src={spell.img} alt="" loading="lazy" />
+            <img
+              src={resolveIconPath(spell.img, {
+                type: "spell",
+                traits: spell.traits,
+              })}
+              alt=""
+              loading="lazy"
+              onError={handleIconError}
+            />
           ) : (
             <span aria-hidden="true">✦</span>
           )}
@@ -2409,7 +3149,10 @@ function SpellcastingEntryCard({
         <button
           type="button"
           className="pf2e-spell__name pf2e-spell__name--button"
-          title="Показать или скрыть описание"
+          title={t(
+            "PF2E.Platform.Sheet.ShowDescription",
+            "Show or hide the description",
+          )}
           onClick={() => toggleExpanded(expandedKey)}
         >
           {spell.name}
@@ -2420,7 +3163,10 @@ function SpellcastingEntryCard({
         <button
           type="button"
           className="pf2e-roll-button pf2e-roll-button--small"
-          title="Бросок атаки заклинанием"
+          title={t(
+            "PF2E.Platform.Sheet.SpellAttackRoll",
+            "Spell attack roll",
+          )}
           onClick={() => onRoll && onRoll(spellAttackFormula(spell, stats))}
           {...hotbarMacroProps(spellAttackMacro)}
         >
@@ -2436,11 +3182,11 @@ function SpellcastingEntryCard({
               isFocusEntry ? castFocusEntrySpell(spell) : castSpontaneous(spell)
             }
           >
-            Сотворить
+            {t("PF2E.Platform.Sheet.Cast", "Cast")}
           </button>
         ) : (
           <span className="pf2e-spell__meta">
-            {editable ? "→ в ячейку" : ""}
+            {editable ? t("PF2E.Platform.Sheet.ToSlot", "→ to slot") : ""}
           </span>
         )}
         {editable ? (
@@ -2448,7 +3194,10 @@ function SpellcastingEntryCard({
             <button
               type="button"
               className="pf2e-icon-button"
-              title="Изменить (карточка предмета)"
+              title={t(
+                "PF2E.Platform.Sheet.EditItem",
+                "Edit (item sheet)",
+              )}
               onClick={() => setSheetItem(spell)}
             >
               ✎
@@ -2456,7 +3205,10 @@ function SpellcastingEntryCard({
             <button
               type="button"
               className="pf2e-icon-button pf2e-icon-button--danger"
-              title="Удалить заклинание"
+              title={t(
+                "PF2E.Platform.Sheet.DeleteSpell",
+                "Delete spell",
+              )}
               onClick={() => onDeleteSpell && onDeleteSpell(spell)}
             >
               ✕
@@ -2465,7 +3217,8 @@ function SpellcastingEntryCard({
         ) : null}
         {isExpanded ? (
           <p className="pf2e-spell__description">
-            {plainDescription(spell.description) || "Описание отсутствует."}
+            {plainDescription(spell.description) ||
+              t("PF2E.Platform.Sheet.NoDescription", "No description.")}
           </p>
         ) : null}
       </li>
@@ -2501,58 +3254,101 @@ function SpellcastingEntryCard({
       <header
         className="pf2e-spellcasting-card__header"
         onClick={() => onActivate && onActivate(entry.id)}
-        title="Сделать набор целевым для перетаскивания заклинаний"
+        title={t(
+          "PF2E.Platform.Sheet.TargetSetTitle",
+          "Make this set the drop target for spells",
+        )}
       >
         <div className="pf2e-spellcasting-card__identity">
           <span className="pf2e-spellcasting-card__icon" aria-hidden="true">
-            {entry.img ? <img src={entry.img} alt="" /> : "✦"}
+            {entry.img ? (
+              <img
+                src={resolveIconPath(entry.img, {
+                  type: "spellcastingEntry",
+                  traits: entry.traits,
+                })}
+                alt=""
+                onError={handleIconError}
+              />
+            ) : (
+              "✦"
+            )}
           </span>
           <div>
-            <h3>{entry.name}</h3>
+            <h3>{spellcastingEntryDisplayName(entry, language)}</h3>
             <span className="pf2e-spellcasting-card__meta">
               {spellcastingTypeLabel(stats.type)} ·{" "}
               {spellcastingTraditionLabel(stats.tradition)} ·{" "}
-              {ABILITIES.find((ability) => ability.key === stats.ability)?.abbr ||
-                stats.ability}{" "}
+              {(() => {
+                const ability = ABILITIES.find(
+                  (entryAbility) => entryAbility.key === stats.ability,
+                );
+                return ability
+                  ? t(ability.abbrKey, ability.abbr)
+                  : stats.ability;
+              })()}{" "}
               ·{" "}
               {isFocusEntry
-                ? "единый пул фокуса"
+                ? t(
+                    "PF2E.Platform.Sheet.FocusPoolShort",
+                    "shared focus pool",
+                  )
                 : isPrepared
-                  ? "по слотам"
-                  : "ячейки"}
+                  ? t("PF2E.Platform.Sheet.BySlots", "by slots")
+                  : t("PF2E.Platform.Sheet.Slots", "slots")}
             </span>
           </div>
         </div>
         <div className="pf2e-spellcasting-card__stats">
-          <span title="Модификатор атаки заклинаний">
-            Атака {signed(stats.spellAttack)}
+          <span
+            title={t(
+              "PF2E.Platform.Sheet.SpellAttackModifier",
+              "Spell attack modifier",
+            )}
+          >
+            {formatMessage(
+              t("PF2E.Platform.Sheet.SpellAttack", "Attack {value}"),
+              { value: signed(stats.spellAttack) },
+            )}
           </span>
-          <span title="Класс сложности заклинаний">DC {stats.spellDC}</span>
+          <span title={t("PF2E.Platform.Sheet.SpellDC", "Spell save DC")}>
+            DC {stats.spellDC}
+          </span>
           <span className="pf2e-spellcasting-card__mode">
             {isFocusEntry
-              ? "Фокус"
-              : SPELLCASTING_MODES.find((mode) => mode.value === stats.mode)?.label ||
-                stats.mode}
+              ? t("PF2E.Platform.Sheet.Focus", "Focus")
+              : (() => {
+                  const mode = SPELLCASTING_MODES.find(
+                    (entryMode) => entryMode.value === stats.mode,
+                  );
+                  return mode ? t(mode.labelKey, mode.label) : stats.mode;
+                })()}
           </span>
         </div>
         {isPrepared && !isFocusEntry ? (
           <button
             type="button"
             className="pf2e-small-button pf2e-spellcasting-card__prep-button"
-            title="Книга подготовки: перетащите заклинание в пустую ячейку"
+            title={t(
+              "PF2E.Platform.Sheet.PreparationBookTitle",
+              "Preparation book: drag a spell into an empty slot",
+            )}
             onClick={(event) => {
               event.stopPropagation();
               setPrepOpen(true);
             }}
           >
-            📖 Подгот.
+            {t("PF2E.Platform.Sheet.Prep", "Prep")}
           </button>
         ) : null}
         {editable ? (
           <button
             type="button"
             className="pf2e-icon-button pf2e-icon-button--danger"
-            title="Удалить набор заклинаний"
+            title={t(
+              "PF2E.Platform.Sheet.DeleteSet",
+              "Delete spellcasting set",
+            )}
             onClick={() => onDelete(entry)}
           >
             ✕
@@ -2563,7 +3359,10 @@ function SpellcastingEntryCard({
       {isFocusEntry ? (
         <div
           className="pf2e-spellcasting-card__focus"
-          title="Заклинания этого набора тратят общий пул фокуса"
+          title={t(
+            "PF2E.Platform.Sheet.FocusSetHint",
+            "Spells in this set spend the shared focus pool",
+          )}
         >
           <span
             className="pf2e-spellcasting-card__focus-icon"
@@ -2571,12 +3370,15 @@ function SpellcastingEntryCard({
           >
             ✦
           </span>
-          <strong>Фокус</strong>
+          <strong>{t("PF2E.Platform.Sheet.Focus", "Focus")}</strong>
           <span className="pf2e-spellcasting-card__focus-value">
             {focusAvailable} / {Math.max(0, Number(focus.max) || 0)}
           </span>
           <span className="pf2e-spellcasting-card__focus-hint">
-            Заклинания набора используют общий пул фокуса
+            {t(
+              "PF2E.Platform.Sheet.FocusSetUsesPool",
+              "Spells in the set use the shared focus pool",
+            )}
           </span>
         </div>
       ) : (
@@ -2591,7 +3393,13 @@ function SpellcastingEntryCard({
               key={slot.rank}
               title={
                 overLevel
-                  ? "Ранг выше максимального для уровня " + level
+                  ? formatMessage(
+                      t(
+                        "PF2E.Platform.Sheet.RankAboveLevel",
+                        "Rank above the maximum for level {level}",
+                      ),
+                      { level },
+                    )
                   : undefined
               }
             >
@@ -2607,7 +3415,7 @@ function SpellcastingEntryCard({
                     <button
                       type="button"
                       className="pf2e-icon-button pf2e-icon-button--danger"
-                      title="Убрать ранг"
+                      title={t("PF2E.Platform.Sheet.RemoveRank", "Remove rank")}
                       onClick={() => removeRank(slot.rank)}
                     >
                       ×
@@ -2623,8 +3431,14 @@ function SpellcastingEntryCard({
                     max={slot.max}
                     value={slot.value}
                     disabled={overLevel}
-                    title="Текущие ячейки"
-                    aria-label={"Текущие ячейки " + spellRankLabel(slot.rank)}
+                    title={t("PF2E.Platform.Sheet.CurrentSlots", "Current slots")}
+                    aria-label={formatMessage(
+                      t(
+                        "PF2E.Platform.Sheet.CurrentSlotsAria",
+                        "Current slots {rank}",
+                      ),
+                      { rank: spellRankLabel(slot.rank) },
+                    )}
                     onChange={(event) =>
                       setSlotValue(slot.rank, event.target.value)
                     }
@@ -2637,8 +3451,14 @@ function SpellcastingEntryCard({
                     max="99"
                     value={slot.max}
                     disabled={overLevel}
-                    title="Максимум ячеек"
-                    aria-label={"Максимум ячеек " + spellRankLabel(slot.rank)}
+                    title={t("PF2E.Platform.Sheet.MaxSlots", "Maximum slots")}
+                    aria-label={formatMessage(
+                      t(
+                        "PF2E.Platform.Sheet.MaxSlotsAria",
+                        "Maximum slots {rank}",
+                      ),
+                      { rank: spellRankLabel(slot.rank) },
+                    )}
                     onChange={(event) =>
                       setSlotMax(slot.rank, event.target.value)
                     }
@@ -2646,8 +3466,14 @@ function SpellcastingEntryCard({
                   <button
                     type="button"
                     className="pf2e-icon-button pf2e-spell-slot__refresh"
-                    title="Обновить: восстановить все ячейки"
-                    aria-label="Обновить ячейки"
+                    title={t(
+                      "PF2E.Platform.Sheet.RefreshSlots",
+                      "Refresh: restore all slots",
+                    )}
+                    aria-label={t(
+                      "PF2E.Platform.Sheet.RefreshSlotsAria",
+                      "Refresh slots",
+                    )}
                     disabled={overLevel}
                     onClick={() => refreshSlot(slot.rank)}
                   >
@@ -2656,7 +3482,7 @@ function SpellcastingEntryCard({
                   <button
                     type="button"
                     className="pf2e-icon-button pf2e-icon-button--danger"
-                    title="Убрать ранг"
+                    title={t("PF2E.Platform.Sheet.RemoveRank", "Remove rank")}
                     onClick={() => removeRank(slot.rank)}
                   >
                     ×
@@ -2671,7 +3497,9 @@ function SpellcastingEntryCard({
           );
         })}
         {slots.length === 0 ? (
-          <span className="pf2e-empty-inline">Ранги ячеек не добавлены.</span>
+          <span className="pf2e-empty-inline">
+            {t("PF2E.Platform.Sheet.NoSlotRanks", "No spell slot ranks added.")}
+          </span>
         ) : null}
         {editable ? (
           <span className="pf2e-spell-slot-add">
@@ -2688,15 +3516,21 @@ function SpellcastingEntryCard({
                   value={rank.value}
                   disabled={numericSpellRank(rank.value) > maxRank}
                 >
-                  {rank.label}
+                  {t(rank.labelKey, rank.label)}
                   {numericSpellRank(rank.value) > maxRank
-                    ? " · недоступен (ур. " + level + ")"
+                    ? formatMessage(
+                        t(
+                          "PF2E.Platform.Sheet.RankUnavailable",
+                          " · unavailable (lvl {level})",
+                        ),
+                        { level },
+                      )
                     : ""}
                 </option>
               ))}
             </select>
             <button type="button" className="pf2e-small-button" onClick={addRank}>
-              + Ранг ячеек
+              {t("PF2E.Platform.Sheet.AddSlotRank", "+ Slot Rank")}
             </button>
           </span>
         ) : null}
@@ -2711,7 +3545,10 @@ function SpellcastingEntryCard({
         {isFocusEntry ? (
           spells.length === 0 ? (
             <div className="pf2e-spellbook__dropzone">
-              Перетащите заклинания из компендиума в этот набор.
+              {t(
+                "PF2E.Platform.Sheet.DropSpellsSet",
+                "Drag spells from the compendium into this set.",
+              )}
             </div>
           ) : (
             <ol className="pf2e-spell-list pf2e-spell-list--flat">
@@ -2722,7 +3559,10 @@ function SpellcastingEntryCard({
           )
         ) : rankList.length === 0 ? (
           <p className="pf2e-empty pf2e-empty--small">
-            Перетащите заклинание из компендиума в этот набор.
+            {t(
+              "PF2E.Platform.Sheet.DropSpellSet",
+              "Drag a spell from the compendium into this set.",
+            )}
           </p>
         ) : (
           rankList.map((rank) => {
@@ -2737,18 +3577,30 @@ function SpellcastingEntryCard({
                   </span>
                   {rank === 0 ? (
                     <span className="pf2e-spell-rank__hint">
-                      Заговоры · без ячеек, неограниченно
+                      {t(
+                        "PF2E.Platform.Sheet.CantripsFree",
+                        "Cantrips · no slots, unlimited",
+                      )}
                     </span>
                   ) : isPrepared ? (
                     <label
                       className="pf2e-spell-rank__slot-count"
                       title={
                         rank > maxRank
-                          ? "Ранг выше максимального для уровня " + level
-                          : "Количество ячеек этого ранга"
+                          ? formatMessage(
+                              t(
+                                "PF2E.Platform.Sheet.RankAboveLevel",
+                                "Rank above the maximum for level {level}",
+                              ),
+                              { level },
+                            )
+                          : t(
+                              "PF2E.Platform.Sheet.SlotCountTitle",
+                              "Number of slots of this rank",
+                            )
                       }
                     >
-                      <span>Слотов</span>
+                      <span>{t("PF2E.Platform.Sheet.SlotsLabel", "Slots")}</span>
                       {editable ? (
                         <input
                           className="pf2e-input pf2e-spell-rank__slot-input"
@@ -2757,9 +3609,13 @@ function SpellcastingEntryCard({
                           max="99"
                           value={slot ? slot.max : 0}
                           disabled={rank > maxRank}
-                          aria-label={
-                            "Количество ячеек · " + spellRankLabel(rank)
-                          }
+                          aria-label={formatMessage(
+                            t(
+                              "PF2E.Platform.Sheet.SlotCountAria",
+                              "Number of slots · {rank}",
+                            ),
+                            { rank: spellRankLabel(rank) },
+                          )}
                           onChange={(event) =>
                             setRankSlotCount(rank, event.target.value)
                           }
@@ -2771,8 +3627,17 @@ function SpellcastingEntryCard({
                   ) : (
                     <span className="pf2e-spell-rank__hint">
                       {slot
-                        ? slot.value + " / " + slot.max + " ячеек"
-                        : "ячейки не заданы"}
+                        ? formatMessage(
+                            t(
+                              "PF2E.Platform.Sheet.SlotsCount",
+                              "{value} / {max} slots",
+                            ),
+                            { value: slot.value, max: slot.max },
+                          )
+                        : t(
+                            "PF2E.Platform.Sheet.SlotsUnset",
+                            "slots not set",
+                          )}
                     </span>
                   )}
                 </header>
@@ -2813,22 +3678,38 @@ function SpellcastingEntryCard({
                               <button
                                 type="button"
                                 className="pf2e-spell__name pf2e-spell__name--button"
-                                title="Показать или скрыть описание"
+                                title={t(
+                                  "PF2E.Platform.Sheet.ShowDescription",
+                                  "Show or hide the description",
+                                )}
                                 onClick={() => toggleExpanded(expandedKey)}
                               >
                                 {spell.name}
                               </button>
                               <span className="pf2e-spell__meta">
-                                {prepared.expended ? "истрачено" : "подготовлено"}
+                                {prepared.expended
+                                  ? t("PF2E.Platform.Sheet.Spent", "spent")
+                                  : t("PF2E.Platform.Sheet.Ready", "prepared")}
                               </span>
                               <button
                                 type="button"
                                 className="pf2e-spell__img"
-                                title="Отправить карточку заклинания в чат"
+                                title={t(
+                                  "PF2E.Platform.Sheet.SendSpellCard",
+                                  "Send the spell card to chat",
+                                )}
                                 onClick={() => sendSpellCard(spell)}
                               >
                                 {spell.img ? (
-                                  <img src={spell.img} alt="" loading="lazy" />
+                                  <img
+                                    src={resolveIconPath(spell.img, {
+                                      type: "spell",
+                                      traits: spell.traits,
+                                    })}
+                                    alt=""
+                                    loading="lazy"
+                                    onError={handleIconError}
+                                  />
                                 ) : (
                                   <span aria-hidden="true">✦</span>
                                 )}
@@ -2837,10 +3718,13 @@ function SpellcastingEntryCard({
                                 <button
                                   type="button"
                                   className="pf2e-small-button pf2e-spell-cast-button"
-                                  title="Сотворить подготовленное заклинание"
+                                  title={t(
+                                    "PF2E.Platform.Sheet.CastPrepared",
+                                    "Cast prepared spell",
+                                  )}
                                   onClick={() => castPrepared(rank, index)}
                                 >
-                                  Сотворить
+                                  {t("PF2E.Platform.Sheet.Cast", "Cast")}
                                 </button>
                               ) : null}
                               {editable ? (
@@ -2848,7 +3732,10 @@ function SpellcastingEntryCard({
                                   <button
                                     type="button"
                                     className="pf2e-icon-button"
-                                    title="Изменить (карточка предмета)"
+                                    title={t(
+                                      "PF2E.Platform.Sheet.EditItem",
+                                      "Edit (item sheet)",
+                                    )}
                                     onClick={() => setSheetItem(spell)}
                                   >
                                     ✎
@@ -2856,25 +3743,41 @@ function SpellcastingEntryCard({
                                   <button
                                     type="button"
                                     className="pf2e-icon-button pf2e-icon-button--danger"
-                                    title="Очистить ячейку"
-                                    aria-label="Очистить ячейку"
+                                    title={t(
+                                      "PF2E.Platform.Sheet.ClearSlot",
+                                      "Clear slot",
+                                    )}
+                                    aria-label={t(
+                                      "PF2E.Platform.Sheet.ClearSlot",
+                                      "Clear slot",
+                                    )}
                                     onClick={() => unprepare(rank, index)}
                                   >
-                                    🗑
+                                    <UiIcon name="trash" size={13} />
                                   </button>
                                 </>
                               ) : null}
                               {isExpanded ? (
                                 <p className="pf2e-spell__description">
                                   {plainDescription(spell.description) ||
-                                    "Описание отсутствует."}
+                                    t(
+                                      "PF2E.Platform.Sheet.NoDescription",
+                                      "No description.",
+                                    )}
                                 </p>
                               ) : null}
                             </>
                           ) : (
                             <span className="pf2e-prepared-slot__hint">
-                              Пустая ячейка — перетащите сюда заклинание{" "}
-                              {spellRankLabel(rank).toLowerCase()}
+                              {formatMessage(
+                                t(
+                                  "PF2E.Platform.Sheet.EmptyPreparedSlot",
+                                  "Empty slot — drag a {rank} spell here",
+                                ),
+                                {
+                                  rank: spellRankLabel(rank).toLowerCase(),
+                                },
+                              )}
                             </span>
                           )}
                         </li>
@@ -2888,7 +3791,10 @@ function SpellcastingEntryCard({
                   </ol>
                 ) : isPrepared && slot ? null : (
                   <p className="pf2e-empty pf2e-empty--small">
-                    Заклинаний этого круга нет.
+                    {t(
+                      "PF2E.Platform.Sheet.NoSpellsRank",
+                      "No spells of this rank.",
+                    )}
                   </p>
                 )}
               </section>
@@ -2931,6 +3837,7 @@ export function SpellsTab({
   onUpdateEntry,
   onDeleteEntry,
 }) {
+  const { t } = useTranslation();
   const [editor, setEditor] = useState(null);
   const [setupOpen, setSetupOpen] = useState(false);
   const [activeEntryId, setActiveEntryId] = useState("");
@@ -3114,42 +4021,71 @@ export function SpellsTab({
       }}
     >
       <SectionHeader
-        title="Наборы заклинаний"
-        hint={spellcastingEntries.length + " набор(ов)"}
+        title={t(
+          "PF2E.Platform.Sheet.SpellcastingSets",
+          "Spellcasting Sets",
+        )}
+        hint={formatMessage(
+          t(
+            "PF2E.Platform.Sheet.SpellcastingSetCount",
+            "{count} set(s)",
+          ),
+          { count: spellcastingEntries.length },
+        )}
         actions={
           editable ? (
             <button type="button" className="pf2e-small-button" onClick={() => setSetupOpen(true)}>
-              + Добавить набор заклинаний
+              {t(
+                "PF2E.Platform.Sheet.AddSpellcastingSet",
+                "+ Add Spellcasting Set",
+              )}
             </button>
           ) : null
         }
       />
 
       <p className="pf2e-muted">
-        Перетащите заклинание из компендиума на нужный набор (выделен рамкой) или
-        на эту вкладку — оно привяжется к целевому набору.
+        {t(
+          "PF2E.Platform.Sheet.SpellsDropHint",
+          "Drag a spell from the compendium onto a set (highlighted) or onto this tab — it will be bound to the target set.",
+        )}
       </p>
 
       {showFocusPool ? (
-      <section className="pf2e-focus-pool" aria-label="Очки фокуса">
+      <section
+        className="pf2e-focus-pool"
+        aria-label={t("PF2E.Platform.Sheet.FocusAria", "Focus Points")}
+      >
         <div className="pf2e-focus-pool__heading">
           <span className="pf2e-focus-pool__icon" aria-hidden="true">
             ✦
           </span>
           <div>
-            <strong>Фокус-поинты</strong>
+            <strong>
+              {t("PF2E.Platform.Sheet.FocusPoints", "Focus Points")}
+            </strong>
             <span className="pf2e-focus-pool__hint">
               {focus.override
-                ? "Ручной максимум"
-                : "Максимум = число изученных заклинаний фокусировки (не более 3)"}
+                ? t("PF2E.Platform.Sheet.FocusManualMax", "Manual maximum")
+                : t(
+                    "PF2E.Platform.Sheet.FocusDerivedMax",
+                    "Maximum = number of known focus spells (up to 3)",
+                  )}
               {Number.isFinite(Number(focus.known))
-                ? " · изучено: " + Number(focus.known)
+                ? " · " +
+                  formatMessage(
+                    t(
+                      "PF2E.Platform.Sheet.FocusKnown",
+                      "known: {count}",
+                    ),
+                    { count: Number(focus.known) },
+                  )
                 : ""}
             </span>
           </div>
         </div>
         <label className="pf2e-focus-pool__field">
-          <span>Текущие</span>
+          <span>{t("PF2E.Platform.Sheet.Current", "Current")}</span>
           <CommitInput
             type="number"
             min="0"
@@ -3161,14 +4097,17 @@ export function SpellsTab({
         </label>
         <span className="pf2e-focus-pool__slash">/</span>
         <label className="pf2e-focus-pool__field">
-          <span>Максимум</span>
+          <span>{t("PF2E.Platform.Sheet.Maximum", "Maximum")}</span>
           <CommitInput
             type="number"
             min="0"
             max="3"
             value={focusMax}
             disabled={!editable}
-            title="Изменение максимума включает ручной режим (не более 3)"
+            title={t(
+              "PF2E.Platform.Sheet.FocusManualMaxTitle",
+              "Changing the maximum enables manual mode (up to 3)",
+            )}
             onCommit={setFocusMax}
           />
         </label>
@@ -3176,10 +4115,13 @@ export function SpellsTab({
           <button
             type="button"
             className="pf2e-small-button pf2e-focus-pool__auto"
-            title="Вернуть автоматический расчёт по заклинаниям фокусировки"
+            title={t(
+              "PF2E.Platform.Sheet.FocusAutoTitle",
+              "Restore the automatic calculation from focus spells",
+            )}
             onClick={useDerivedFocusMax}
           >
-            ↺ Авто
+            {t("PF2E.Platform.Sheet.Auto", "↺ Auto")}
           </button>
         ) : null}
       </section>
@@ -3187,7 +4129,10 @@ export function SpellsTab({
 
       {spellcastingEntries.length === 0 ? (
         <p className="pf2e-empty">
-          Наборов заклинаний нет. Добавьте набор, чтобы рассчитать атаку и DC.
+          {t(
+            "PF2E.Platform.Sheet.NoSpellcastingSets",
+            "No spellcasting sets. Add a set to calculate spell attack and DC.",
+          )}
         </p>
       ) : (
         <div className="pf2e-spellcasting-list">
@@ -3216,19 +4161,33 @@ export function SpellsTab({
       )}
 
       <SectionHeader
-        title="Заклинания вне наборов"
-        hint={spells.length + " шт."}
+        title={t(
+          "PF2E.Platform.Sheet.SpellsOutsideSets",
+          "Spells Outside Sets",
+        )}
+        hint={formatMessage(
+          t("PF2E.Platform.Sheet.SpellCountShort", "{count} entries"),
+          { count: spells.length },
+        )}
         actions={
           editable ? (
             <button type="button" className="pf2e-small-button" onClick={() => setEditor({})}>
-              + Добавить заклинание вручную
+              {t(
+                "PF2E.Platform.Sheet.AddManualSpell",
+                "+ Add Spell Manually",
+              )}
             </button>
           ) : null
         }
       />
 
       {spells.length === 0 ? (
-        <p className="pf2e-empty">Ручных заклинаний нет.</p>
+        <p className="pf2e-empty">
+          {t(
+            "PF2E.Platform.Sheet.NoManualSpells",
+            "No manually added spells.",
+          )}
+        </p>
       ) : (
         grouped.map(([rank, entries]) => (
           <section className="pf2e-spell-rank" key={rank}>
@@ -3241,7 +4200,10 @@ export function SpellsTab({
                   <button
                     type="button"
                     className="pf2e-spell__cast"
-                    title="Сотворить / отправить в чат"
+                    title={t(
+                      "PF2E.Platform.Sheet.CastOrChat",
+                      "Cast / send to chat",
+                    )}
                     onClick={() => onRoll(spell.name, true)}
                     {...hotbarMacroProps({
                       type: "spell",
@@ -3258,7 +4220,10 @@ export function SpellsTab({
                   <button
                     type="button"
                     className="pf2e-spell__name pf2e-spell__name--button"
-                    title="Показать или скрыть описание"
+                    title={t(
+                      "PF2E.Platform.Sheet.ShowDescription",
+                      "Show or hide the description",
+                    )}
                     aria-expanded={expandedId === "manual:" + spell.id}
                     onClick={() =>
                       setExpandedId((current) =>
@@ -3271,14 +4236,25 @@ export function SpellsTab({
                     {spell.name}
                   </button>
                   <span className="pf2e-spell__meta">
-                    {TRADITIONS.find((entry) => entry.value === spell.tradition)?.label || spell.tradition}
+                    {(() => {
+                      const tradition = TRADITIONS.find(
+                        (entry) => entry.value === spell.tradition,
+                      );
+                      return tradition
+                        ? t(tradition.labelKey, tradition.label)
+                        : spell.tradition;
+                    })()}
                   </span>
                   <span className="pf2e-spell__meta">{costGlyph(spell.actions)}</span>
                   <button
                     type="button"
                     className={"pf2e-check" + (spell.prepared ? " pf2e-check--on" : "")}
                     disabled={!editable}
-                    title={spell.prepared ? "Подготовлено" : "Не подготовлено"}
+                    title={
+                      spell.prepared
+                        ? t("PF2E.Platform.Sheet.Prepared", "Prepared")
+                        : t("PF2E.Platform.Sheet.NotPrepared", "Not prepared")
+                    }
                     onClick={() => togglePrepared(spell)}
                   >
                     {spell.prepared ? "✓" : ""}
@@ -3289,7 +4265,10 @@ export function SpellsTab({
                         <button
                           type="button"
                           className="pf2e-icon-button"
-                          title="Изменить (карточка предмета)"
+                          title={t(
+                            "PF2E.Platform.Sheet.EditItem",
+                            "Edit (item sheet)",
+                          )}
                           onClick={() => setSheetItem(spell)}
                         >
                           ✎
@@ -3297,7 +4276,7 @@ export function SpellsTab({
                         <button
                           type="button"
                           className="pf2e-icon-button pf2e-icon-button--danger"
-                          title="Удалить"
+                          title={t("PF2E.Platform.Sheet.Delete", "Delete")}
                           onClick={() => removeSpell(spell)}
                         >
                           ✕
@@ -3306,7 +4285,7 @@ export function SpellsTab({
                     ) : null}
                   </div>
                   {expandedId === "manual:" + spell.id ? (
-                    <InlineDescription text={spell.description} />
+                    <InlineDescription text={spell.description} actor={actor} />
                   ) : null}
                 </li>
               ))}
@@ -3318,6 +4297,7 @@ export function SpellsTab({
       {sheetItem ? (
         <ItemSheetModal
           item={sheetItem}
+          actor={actor}
           canEdit={editable}
           onEdit={(spell) => setEditor(spell)}
           onClose={() => setSheetItem(null)}
@@ -3327,7 +4307,11 @@ export function SpellsTab({
       {editor ? (
         <EntryEditorModal
           kind="spell"
-          title={editor.id ? "Изменить заклинание" : "Новое заклинание"}
+          title={
+            editor.id
+              ? t("PF2E.Platform.Sheet.EditSpell", "Edit Spell")
+              : t("PF2E.Platform.Sheet.NewSpell", "New Spell")
+          }
           initial={editor}
           onSave={saveSpell}
           onClose={() => setEditor(null)}
@@ -3350,12 +4334,14 @@ export function SpellsTab({
 export function FeatsTab({
   system,
   items,
+  actor,
   editable,
   updateSystem,
   onRoll,
   onCommitActor,
   onCompendiumDrop,
 }) {
+  const { t } = useTranslation();
   const [editor, setEditor] = useState(null);
   const [slotEditor, setSlotEditor] = useState(null);
   const [expandedId, setExpandedId] = useState("");
@@ -3468,15 +4454,20 @@ export function FeatsTab({
 
   const removeFeat = (feat) => {
     confirmAction({
-      title: "Удалить черту",
-      message:
-        'Убрать "' + feat.name + '" из листа? Слот освободится, фит будет удалён.',
+      title: t("PF2E.Platform.Sheet.DeleteFeat", "Delete Feat"),
+      message: formatMessage(
+        t(
+          "PF2E.Platform.Sheet.DeleteFeatMessage",
+          'Remove "{name}" from the sheet? The slot will be freed and the feat deleted.',
+        ),
+        { name: feat.name },
+      ),
       danger: true,
     }).then((confirmed) => {
       if (!confirmed) {
         return;
       }
-      const nextItems = allItems.filter((entry) => entry.id !== feat.id);
+      const nextItems = cascadeRemoveGrantedItems(allItems, feat.id);
       const nextSystem = {
         ...system,
         feats: Object.fromEntries(
@@ -3587,6 +4578,7 @@ export function FeatsTab({
       <FeatCard
         key={key}
         feat={feat}
+        actor={actor}
         expanded={expandedId === key}
         onToggle={() => toggleExpanded(key)}
         onShare={() => shareFeat(feat)}
@@ -3600,12 +4592,18 @@ export function FeatsTab({
   return (
     <section className="pf2e-tab pf2e-tab--feats">
       <SectionHeader
-        title="Черты"
-        hint={"Уровень " + level + " · перетащите черту из компендиума в слот"}
+        title={t("PF2E.Platform.Sheet.Feats", "Feats")}
+        hint={formatMessage(
+          t(
+            "PF2E.Platform.Sheet.FeatsHint",
+            "Level {level} · drag a feat from the compendium into a slot",
+          ),
+          { level },
+        )}
         actions={
           editable ? (
             <button type="button" className="pf2e-small-button" onClick={() => setEditor({})}>
-              + Добавить черту
+              {t("PF2E.Platform.Sheet.AddFeat", "+ Add Feat")}
             </button>
           ) : null
         }
@@ -3613,14 +4611,19 @@ export function FeatsTab({
 
       <section className="pf2e-feat-section pf2e-feat-section--classfeatures">
         <header>
-          <span>✨ Особенности класса</span>
+          <span>
+            {t("PF2E.Platform.Sheet.ClassFeatures", "✨ Class Features")}
+          </span>
           <span className="pf2e-section-header__count">
             {classFeatures.length}
           </span>
         </header>
         {classFeatures.length === 0 ? (
           <p className="pf2e-empty pf2e-empty--small">
-            Класс не выбран или у класса пока нет особенностей.
+            {t(
+              "PF2E.Platform.Sheet.NoClassFeatures",
+              "No class selected, or the class has no features yet.",
+            )}
           </p>
         ) : (
           <ol className="pf2e-feat-list">
@@ -3646,16 +4649,25 @@ export function FeatsTab({
           >
             <header>
               <span>
-                <span aria-hidden="true">{section.icon}</span> {section.label}
+                <UiIcon name={section.icon} size={14} />{" "}
+                {t(section.labelKey, section.label)}
               </span>
               <span className="pf2e-section-header__count">
-                {slots.length === 0 ? "нет слотов" : filled + "/" + slots.length}
+                {slots.length === 0
+                  ? t("PF2E.Platform.Sheet.NoSlots", "no slots")
+                  : filled + "/" + slots.length}
               </span>
             </header>
 
             {slots.length === 0 ? (
               <p className="pf2e-empty pf2e-empty--small">
-                На {level} уровне слоты этой группы ещё не открыты.
+                {formatMessage(
+                  t(
+                    "PF2E.Platform.Sheet.SlotsLocked",
+                    "This slot group is not unlocked at level {level} yet.",
+                  ),
+                  { level },
+                )}
               </p>
             ) : (
               <ol className="pf2e-feat-slot-list">
@@ -3680,13 +4692,26 @@ export function FeatsTab({
                           })
                         : {})}
                     >
-                      <span className="pf2e-feat__level">ур. {slot.level}</span>
-                      <span className="pf2e-feat-slot__type">{section.label}</span>
+                      <span className="pf2e-feat__level">
+                        {formatMessage(
+                          t(
+                            "PF2E.Platform.Sheet.FeatLevelShort",
+                            "lvl {level}",
+                          ),
+                          { level: slot.level },
+                        )}
+                      </span>
+                      <span className="pf2e-feat-slot__type">
+                        {t(section.labelKey, section.label)}
+                      </span>
                       {feat ? (
                         <button
                           type="button"
                           className="pf2e-feat-slot__name pf2e-feat__name--button"
-                          title="Показать или скрыть описание"
+                          title={t(
+                            "PF2E.Platform.Sheet.ShowDescription",
+                            "Show or hide the description",
+                          )}
                           aria-expanded={expanded}
                           onClick={() => toggleExpanded(key)}
                         >
@@ -3694,7 +4719,10 @@ export function FeatsTab({
                         </button>
                       ) : (
                         <span className="pf2e-feat-slot__name">
-                          Пустой слот · перетащите черту
+                          {t(
+                            "PF2E.Platform.Sheet.EmptyFeatSlot",
+                            "Empty slot · drag a feat here",
+                          )}
                         </span>
                       )}
                       <span className="pf2e-item-controls">
@@ -3703,15 +4731,21 @@ export function FeatsTab({
                             <button
                               type="button"
                               className="pf2e-icon-button"
-                              title="Поделиться описанием в чате"
+                              title={t(
+                                "PF2E.Platform.Sheet.ShareChat",
+                                "Share in chat",
+                              )}
                               onClick={() => shareFeat(feat)}
                             >
-                              💬
+                              <UiIcon name="chat" size={14} />
                             </button>
                             <button
                               type="button"
                               className="pf2e-icon-button"
-                              title="Изменить (карточка предмета)"
+                              title={t(
+                                "PF2E.Platform.Sheet.EditItem",
+                                "Edit (item sheet)",
+                              )}
                               onClick={() => openSheet(feat)}
                             >
                               ✎
@@ -3720,10 +4754,16 @@ export function FeatsTab({
                               <button
                                 type="button"
                                 className="pf2e-small-button"
-                                title="Освободить слот"
+                                title={t(
+                                  "PF2E.Platform.Sheet.FreeSlotTitle",
+                                  "Clear slot",
+                                )}
                                 onClick={() => clearSlot(slot)}
                               >
-                                Освободить
+                                {t(
+                                  "PF2E.Platform.Sheet.FreeSlot",
+                                  "Clear",
+                                )}
                               </button>
                             ) : null}
                           </>
@@ -3733,12 +4773,15 @@ export function FeatsTab({
                             className="pf2e-small-button"
                             onClick={() => setSlotEditor(slot)}
                           >
-                            + Заполнить
+                            {t(
+                              "PF2E.Platform.Sheet.FillSlot",
+                              "+ Fill",
+                            )}
                           </button>
                         ) : null}
                       </span>
                       {expanded && feat ? (
-                        <InlineDescription text={feat.description} />
+                        <InlineDescription text={feat.description} actor={actor} />
                       ) : null}
                     </li>
                   );
@@ -3769,13 +4812,17 @@ export function FeatsTab({
           >
             <header>
               <span>
-                <span aria-hidden="true">{section.icon}</span> {section.label}
+                <UiIcon name={section.icon} size={14} />{" "}
+                {t(section.labelKey, section.label)}
               </span>
               <span className="pf2e-section-header__count">{entries.length}</span>
             </header>
             {entries.length === 0 ? (
               <p className="pf2e-empty pf2e-empty--small">
-                Нет черт. Перетащите сюда из компендиума.
+                {t(
+                  "PF2E.Platform.Sheet.NoFeatsDrop",
+                  "No feats. Drag one here from the compendium.",
+                )}
               </p>
             ) : (
               <ol className="pf2e-feat-list">
@@ -3791,7 +4838,11 @@ export function FeatsTab({
       {editor ? (
         <EntryEditorModal
           kind="feat"
-          title={editor.id ? "Изменить черту" : "Новая черта"}
+          title={
+            editor.id
+              ? t("PF2E.Platform.Sheet.EditFeat", "Edit Feat")
+              : t("PF2E.Platform.Sheet.NewFeat", "New Feat")
+          }
           initial={editor}
           onSave={saveFeat}
           onClose={() => setEditor(null)}
@@ -3801,12 +4852,19 @@ export function FeatsTab({
       {slotEditor ? (
         <EntryEditorModal
           kind="feat"
-          title={
-            FEAT_SLOT_SECTIONS.find((entry) => entry.type === slotEditor.type)
-              ?.label +
-            " · ур. " +
-            slotEditor.level
-          }
+          title={(() => {
+            const section = FEAT_SLOT_SECTIONS.find(
+              (entry) => entry.type === slotEditor.type,
+            );
+            return (
+              t(section?.labelKey, section?.label || "") +
+              " · " +
+              formatMessage(
+                t("PF2E.Platform.Sheet.FeatLevelShort", "lvl {level}"),
+                { level: slotEditor.level },
+              )
+            );
+          })()}
           initial={{
             section: slotEditor.type,
             level: slotEditor.level,
@@ -3819,6 +4877,7 @@ export function FeatsTab({
       {sheetItem ? (
         <ItemSheetModal
           item={sheetItem}
+          actor={actor}
           canEdit={editable && sheetItem.category !== "classfeature"}
           onEdit={(feat) =>
             setEditor({
@@ -3900,51 +4959,42 @@ function BiographyFieldShell({
   );
 }
 
-function BiographyText({
+/**
+ * Step 6.9: short biography fields are edited directly in an input/textarea.
+ * `CommitInput`/`CommitTextarea` already persist on blur, so the old
+ * pencil → editor → save flow is only kept for the long rich-text fields.
+ */
+function BiographyInline({
   label,
   value,
   editable,
   onSave,
-  labels,
-  type = "text",
+  multiline = false,
+  rows = 2,
+  placeholder = "",
 }) {
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(value);
-  useEffect(() => setDraft(value), [value]);
-
   return (
-    <BiographyFieldShell
-      label={label}
-      editable={editable}
-      editing={editing}
-      onEdit={() => {
-        setDraft(value);
-        setEditing(true);
-      }}
-      onCancel={() => setEditing(false)}
-      onSave={() => {
-        onSave(draft);
-        setEditing(false);
-      }}
-      editLabel={labels.edit}
-      saveLabel={labels.save}
-      cancelLabel={labels.cancel}
-      readOnly={
-        value ? (
-          <span>{value}</span>
-        ) : (
-          <span className="pf2e-muted">{labels.empty}</span>
-        )
-      }
-    >
-      <input
-        className="pf2e-input"
-        type={type}
-        value={draft}
-        autoFocus
-        onChange={(event) => setDraft(event.target.value)}
-      />
-    </BiographyFieldShell>
+    <div className="pf2e-bio-field pf2e-bio-field--inline">
+      <div className="pf2e-bio-field__header">
+        <span className="pf2e-bio-field__label">{label}</span>
+      </div>
+      {multiline ? (
+        <CommitTextarea
+          value={value}
+          rows={rows}
+          disabled={!editable}
+          placeholder={placeholder}
+          onCommit={onSave}
+        />
+      ) : (
+        <CommitInput
+          value={value}
+          disabled={!editable}
+          placeholder={placeholder}
+          onCommit={onSave}
+        />
+      )}
+    </div>
   );
 }
 
@@ -3998,94 +5048,11 @@ function BiographyRich({
   );
 }
 
-function BiographyList({ label, values, editable, onSave, labels }) {
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(values);
-  const [entry, setEntry] = useState("");
-
-  useEffect(() => setDraft(values), [values]);
-
-  const addEntry = () => {
-    const trimmed = entry.trim();
-    if (trimmed === "") {
-      return;
-    }
-    setDraft((current) => [...current, trimmed]);
-    setEntry("");
-  };
-
-  const removeEntry = (index) => {
-    setDraft((current) => current.filter((_, currentIndex) => currentIndex !== index));
-  };
-
-  return (
-    <BiographyFieldShell
-      label={label}
-      editable={editable}
-      editing={editing}
-      onEdit={() => {
-        setDraft(values);
-        setEntry("");
-        setEditing(true);
-      }}
-      onCancel={() => setEditing(false)}
-      onSave={() => {
-        onSave(draft);
-        setEditing(false);
-      }}
-      editLabel={labels.edit}
-      saveLabel={labels.save}
-      cancelLabel={labels.cancel}
-      readOnly={
-        values.length > 0 ? (
-          <span className="pf2e-bio-field__tags">
-            {values.map((value, index) => (
-              <span className="pf2e-tag" key={value + ":" + index}>
-                {value}
-              </span>
-            ))}
-          </span>
-        ) : (
-          <span className="pf2e-muted">{labels.empty}</span>
-        )
-      }
-    >
-      <div className="pf2e-bio-field__tags">
-        {draft.map((value, index) => (
-          <span className="pf2e-tag" key={value + ":" + index}>
-            {value}
-            <button
-              type="button"
-              className="pf2e-bio-field__tag-remove"
-              title={labels.remove}
-              aria-label={labels.remove + ": " + value}
-              onClick={() => removeEntry(index)}
-            >
-              ✕
-            </button>
-          </span>
-        ))}
-      </div>
-      <div className="pf2e-bio-field__add">
-        <input
-          className="pf2e-input"
-          value={entry}
-          placeholder={labels.entryPlaceholder}
-          onChange={(event) => setEntry(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") {
-              event.preventDefault();
-              addEntry();
-            }
-          }}
-        />
-        <button type="button" className="pf2e-small-button" onClick={addEntry}>
-          {labels.add}
-        </button>
-      </div>
-    </BiographyFieldShell>
-  );
-}
+/**
+ * Step 6.9: short biography fields are edited inline via `BiographyInline`.
+ * Only backstory, campaign notes, allies, enemies and organizations keep the
+ * rich-text editor behind the pencil affordance.
+ */
 
 export function BiographyTab({ system, editable, updateSystem }) {
   const { t } = useTranslation();
@@ -4148,18 +5115,18 @@ export function BiographyTab({ system, editable, updateSystem }) {
         title={t("PF2E.BiographyAppearance", "Appearance")}
       />
       <div className="pf2e-bio-grid">
-        <BiographyText
+        <BiographyInline
           label={t("PF2E.Height", "Height")}
           value={text("height")}
           editable={editable}
-          labels={labels}
+          placeholder={labels.empty}
           onSave={(value) => patch("height", value)}
         />
-        <BiographyText
+        <BiographyInline
           label={t("PF2E.Weight", "Weight")}
           value={text("weight")}
           editable={editable}
-          labels={labels}
+          placeholder={labels.empty}
           onSave={(value) => patch("weight", value)}
         />
       </div>
@@ -4178,53 +5145,83 @@ export function BiographyTab({ system, editable, updateSystem }) {
         title={t("PF2E.BiographyPersonalityHeader", "Personality")}
       />
       <div className="pf2e-bio-grid">
-        <BiographyRich
+        <BiographyInline
           label={t("PF2E.Platform.Biography.Character", "Character")}
           value={text("personality")}
           editable={editable}
-          labels={labels}
+          multiline
+          rows={3}
+          placeholder={labels.empty}
           onSave={(value) => patch("personality", value)}
         />
-        <BiographyRich
+        <BiographyInline
           label={t("PF2E.BiographyBeliefs", "Beliefs")}
           value={text("beliefs")}
           editable={editable}
-          labels={labels}
+          multiline
+          rows={3}
+          placeholder={labels.empty}
           onSave={(value) => patch("beliefs", value)}
         />
-        <BiographyList
+        <BiographyInline
           label={t("PF2E.BiographyEdicts", "Edicts")}
-          values={list("edicts")}
+          value={list("edicts").join("\n")}
           editable={editable}
-          labels={labels}
-          onSave={(value) => patch("edicts", value)}
+          multiline
+          rows={3}
+          placeholder={labels.empty}
+          onSave={(value) =>
+            patch(
+              "edicts",
+              String(value || "")
+                .split(/\r?\n/)
+                .map((entry) => entry.trim())
+                .filter(Boolean),
+            )
+          }
         />
-        <BiographyList
+        <BiographyInline
           label={t("PF2E.BiographyAnathema", "Anathema")}
-          values={list("anathema")}
+          value={list("anathema").join("\n")}
           editable={editable}
-          labels={labels}
-          onSave={(value) => patch("anathema", value)}
+          multiline
+          rows={3}
+          placeholder={labels.empty}
+          onSave={(value) =>
+            patch(
+              "anathema",
+              String(value || "")
+                .split(/\r?\n/)
+                .map((entry) => entry.trim())
+                .filter(Boolean),
+            )
+          }
         />
-        <BiographyRich
+        <BiographyInline
           label={t("PF2E.BiographyLikes", "Likes")}
           value={text("likes")}
           editable={editable}
-          labels={labels}
+          multiline
+          rows={2}
+          placeholder={labels.empty}
           onSave={(value) => patch("likes", value)}
         />
-        <BiographyRich
+        <BiographyInline
           label={t("PF2E.BiographyDislikes", "Dislikes")}
           value={text("dislikes")}
           editable={editable}
-          labels={labels}
+          multiline
+          rows={2}
+          placeholder={labels.empty}
           onSave={(value) => patch("dislikes", value)}
         />
-        <BiographyRich
+        <BiographyInline
           label={t("PF2E.BiographyCatchphrases", "Catchphrases")}
           value={text("catchphrases")}
           editable={editable}
-          labels={labels}
+          multiline
+          rows={2}
+          placeholder={labels.empty}
           onSave={(value) => patch("catchphrases", value)}
         />
       </div>
@@ -4269,12 +5266,76 @@ export function BiographyTab({ system, editable, updateSystem }) {
 
 // ------------------------------------------------------------------ Skills
 
-export function SkillsTab({ system, actor, editable, updateSystem, onRoll }) {
+/**
+ * Phase 11.5: skills the actor can use with Assurance (SubstituteRoll). The
+ * target skill comes from the rule's `selector`, a per-item rulesSelections
+ * choice (the Assurance feat selects a skill), or the rule's own value/flag.
+ */
+function assuranceSkillKeys(items) {
+  const skillSet = new Set(SKILLS.map((skill) => skill.key));
+  const keys = new Set();
+  const add = (value) => {
+    const key = String(value || "").trim().toLowerCase();
+    if (skillSet.has(key)) {
+      keys.add(key);
+    }
+  };
+  for (const item of Array.isArray(items) ? items : []) {
+    const rules = item && item.system && item.system.rules;
+    if (!Array.isArray(rules)) {
+      continue;
+    }
+    const itemSelections =
+      item && item.flags && item.flags.pf2e && item.flags.pf2e.rulesSelections
+        ? item.flags.pf2e.rulesSelections
+        : {};
+    const isAssurance = /assurance/i.test(String(item.name || ""));
+    for (const rule of rules) {
+      if (!rule || rule.key !== "SubstituteRoll") {
+        continue;
+      }
+      add(rule.selector);
+      if (isAssurance) {
+        for (const value of Object.values(itemSelections)) {
+          add(value);
+        }
+        add(rule.value);
+        add(rule.flag);
+      }
+    }
+  }
+  return keys;
+}
+
+export function SkillsTab({ system, actor, items, editable, updateSystem, onRoll }) {
   const { t, language } = useTranslation();
   const [loreEditor, setLoreEditor] = useState(null);
   const level = system.details?.level?.value || 1;
   const lore = system.lore || [];
   const actorId = actor && actor.id ? actor.id : null;
+
+  // Phase 11.5: Assurance (SubstituteRoll) — a guaranteed 10 + proficiency
+  // result that ignores ability modifiers, item bonuses and penalties.
+  const assuranceKeys = useMemo(
+    () => assuranceSkillKeys(items),
+    [items],
+  );
+  const assuranceTotal = (skillKey) =>
+    AdvancedMechanics.resolveAssuranceTotal({ system }, skillKey).total;
+  const rollAssurance = (skill) => {
+    const total = assuranceTotal(skill.key);
+    onRoll(
+      formatMessage(
+        t(
+          "PF2E.Platform.Sheet.AssuranceChat",
+          "Уверенность · {skill}: {total}",
+        ),
+        { skill: skill.displayLabel, total },
+      ),
+      false,
+      "public",
+    );
+  };
 
   // Step 6.8: the 16 base skills are rendered in two CSS-grid columns and are
   // ordered by their *localised* names, so switching RU/EN re-sorts the list
@@ -4407,12 +5468,12 @@ export function SkillsTab({ system, actor, editable, updateSystem, onRoll }) {
                   ": " +
                   skill.displayLabel
                 }
-                onClick={() => onRoll(rollLabel(modifier, skill.displayLabel))}
+                onClick={() => onRoll(rollLabel(modifier, skill.displayLabel, actor, skill.key))}
                 {...hotbarMacroProps(
                   skillMacro(
                     skill.key,
                     skill.displayLabel,
-                    rollLabel(modifier, skill.displayLabel),
+                    rollLabel(modifier, skill.displayLabel, actor, skill.key),
                   ),
                 )}
               >
@@ -4426,7 +5487,7 @@ export function SkillsTab({ system, actor, editable, updateSystem, onRoll }) {
                 }
                 onClick={() =>
                   onRoll(
-                    blindRollLabel(modifier, skill.displayLabel),
+                    blindRollLabel(modifier, skill.displayLabel, actor, skill.key),
                     false,
                     "blind",
                   )
@@ -4436,10 +5497,26 @@ export function SkillsTab({ system, actor, editable, updateSystem, onRoll }) {
                   skill.displayLabel +
                     " " +
                     t("PF2E.Platform.Sheet.SecretSuffix", "(secret)"),
-                  blindRollLabel(modifier, skill.displayLabel),
+                  blindRollLabel(modifier, skill.displayLabel, actor, skill.key),
                   true,
                 )}
               />
+              {assuranceKeys.has(skill.key) ? (
+                <button
+                  type="button"
+                  className="pf2e-assurance-button"
+                  title={formatMessage(
+                    t(
+                      "PF2E.Platform.Sheet.AssuranceTitle",
+                      "Уверенность: гарантированный результат {total}",
+                    ),
+                    { total: assuranceTotal(skill.key) },
+                  )}
+                  onClick={() => rollAssurance(skill)}
+                >
+                  10
+                </button>
+              ) : null}
               <span
                 className="pf2e-skill__modifier"
                 title={
@@ -4454,7 +5531,14 @@ export function SkillsTab({ system, actor, editable, updateSystem, onRoll }) {
               </span>
               <span className="pf2e-skill__name">{skill.displayLabel}</span>
               <span className="pf2e-skill__ability">
-                {ABILITIES.find((ability) => ability.key === skill.ability)?.abbr}
+                {(() => {
+                  const ability = ABILITIES.find(
+                    (entryAbility) => entryAbility.key === skill.ability,
+                  );
+                  return ability
+                    ? t(ability.abbrKey, ability.abbr)
+                    : "";
+                })()}
               </span>
               {Number(system.skills?.[skill.key]?.armorPenalty) ? (
                 <span
@@ -4505,27 +5589,45 @@ export function SkillsTab({ system, actor, editable, updateSystem, onRoll }) {
                 <button
                   type="button"
                   className="pf2e-roll-button"
-                  title={"Проверка: " + entry.name}
-                  onClick={() => onRoll(rollLabel(modifier, entry.name))}
+                  title={formatMessage(
+                    t("PF2E.Platform.Sheet.CheckTitle", "Check: {name}"),
+                    { name: entry.name },
+                  )}
+                  onClick={() => onRoll(rollLabel(modifier, entry.name, actor, "skill-check"))}
                   {...hotbarMacroProps(
                     skillMacro(
                       "lore:" + entry.id,
                       entry.name,
-                      rollLabel(modifier, entry.name),
+                      rollLabel(modifier, entry.name, actor, "skill-check"),
                     ),
                   )}
                 >
                   <span className="pf2e-d20">d20</span>
                 </button>
                 <BlindRollButton
-                  title={"Тайная проверка: " + entry.name}
+                  title={formatMessage(
+                    t(
+                      "PF2E.Platform.Sheet.SecretCheckTitle",
+                      "Secret check: {name}",
+                    ),
+                    { name: entry.name },
+                  )}
                   onClick={() =>
-                    onRoll(blindRollLabel(modifier, entry.name), false, "blind")
+                    onRoll(
+                      blindRollLabel(modifier, entry.name, actor, "skill-check"),
+                      false,
+                      "blind",
+                    )
                   }
                   dragMacro={skillMacro(
                     "lore:" + entry.id + ":blind",
-                    entry.name + " (тайно)",
-                    blindRollLabel(modifier, entry.name),
+                    entry.name +
+                      " " +
+                      t(
+                        "PF2E.Platform.Sheet.SecretSuffixText",
+                        "(secret)",
+                      ),
+                    blindRollLabel(modifier, entry.name, actor, "skill-check"),
                     true,
                   )}
                 />
@@ -4538,7 +5640,7 @@ export function SkillsTab({ system, actor, editable, updateSystem, onRoll }) {
                       <button
                         type="button"
                         className="pf2e-icon-button"
-                        title="Изменить"
+                        title={t("PF2E.Platform.Sheet.Edit", "Edit")}
                         onClick={() => setLoreEditor({ ...entry, rank: String(entry.rank) })}
                       >
                         ✎
@@ -4546,7 +5648,7 @@ export function SkillsTab({ system, actor, editable, updateSystem, onRoll }) {
                       <button
                         type="button"
                         className="pf2e-icon-button pf2e-icon-button--danger"
-                        title="Удалить"
+                        title={t("PF2E.Platform.Sheet.Delete", "Delete")}
                         onClick={() => removeLore(entry)}
                       >
                         ✕
@@ -4560,40 +5662,83 @@ export function SkillsTab({ system, actor, editable, updateSystem, onRoll }) {
         )}
       </ul>
 
-      <SectionHeader title="Спасброски и восприятие" />
+      <SectionHeader
+        title={t(
+          "PF2E.Platform.Sheet.SavesAndPerception",
+          "Saves and Perception",
+        )}
+      />
       <ul className="pf2e-skill-list">
         <li className="pf2e-skill">
           <button
             type="button"
             className="pf2e-roll-button"
-            title="Проверка восприятия"
-            onClick={() => onRoll(rollLabel(perceptionTotal, "Восприятие"))}
+            title={t(
+              "PF2E.Platform.Sheet.PerceptionRollTitle",
+              "Perception check",
+            )}
+            onClick={() =>
+              onRoll(
+                rollLabel(
+                  perceptionTotal,
+                  t("PF2E.Platform.Sheet.Perception", "Perception"),
+                  actor,
+                  "perception",
+                ),
+              )
+            }
             {...hotbarMacroProps(
               skillMacro(
                 "perception",
-                "Восприятие",
-                rollLabel(perceptionTotal, "Восприятие"),
+                t("PF2E.Platform.Sheet.Perception", "Perception"),
+                rollLabel(
+                  perceptionTotal,
+                  t("PF2E.Platform.Sheet.Perception", "Perception"),
+                  actor,
+                  "perception",
+                ),
               ),
             )}
           >
             <span className="pf2e-d20">d20</span>
           </button>
           <BlindRollButton
-            title="Тайная проверка восприятия"
+            title={t(
+              "PF2E.Platform.Sheet.PerceptionBlindAria",
+              "Secret Perception check",
+            )}
             onClick={() =>
-              onRoll(blindRollLabel(perceptionTotal, "Восприятие"), false, "blind")
+              onRoll(
+                blindRollLabel(
+                  perceptionTotal,
+                  t("PF2E.Platform.Sheet.Perception", "Perception"),
+                  actor,
+                  "perception",
+                ),
+                false,
+                "blind",
+              )
             }
             dragMacro={skillMacro(
               "perception:blind",
-              "Восприятие (тайно)",
-              blindRollLabel(perceptionTotal, "Восприятие"),
+              t("PF2E.Platform.Sheet.Perception", "Perception") +
+                " " +
+                t("PF2E.Platform.Sheet.SecretSuffixText", "(secret)"),
+              blindRollLabel(
+                perceptionTotal,
+                t("PF2E.Platform.Sheet.Perception", "Perception"),
+                actor,
+                "perception",
+              ),
               true,
             )}
           />
           <span className="pf2e-skill__modifier">
             {signed(perceptionTotal)}
           </span>
-          <span className="pf2e-skill__name">Восприятие</span>
+          <span className="pf2e-skill__name">
+            {t("PF2E.Platform.Sheet.Perception", "Perception")}
+          </span>
           <RankSelect
             rank={system.perception?.rank}
             minRank={system.perception?.minRank}
@@ -4605,25 +5750,29 @@ export function SkillsTab({ system, actor, editable, updateSystem, onRoll }) {
           const modifier =
             abilityMod(system, save.ability) +
             proficiencyBonus(level, system.saves?.[save.key]?.rank);
+          const saveLabel = t(save.labelKey, save.label);
           return (
             <li className="pf2e-skill" key={save.key}>
               <button
                 type="button"
                 className="pf2e-roll-button"
-                title={"Спасбросок: " + save.label}
-                onClick={() => onRoll(rollLabel(modifier, save.label))}
+                title={formatMessage(
+                  t("PF2E.Platform.Sheet.SaveTitle", "Saving throw: {save}"),
+                  { save: saveLabel },
+                )}
+                onClick={() => onRoll(rollLabel(modifier, saveLabel, actor, save.key))}
                 {...hotbarMacroProps(
                   skillMacro(
                     "save:" + save.key,
-                    save.label,
-                    rollLabel(modifier, save.label),
+                    saveLabel,
+                    rollLabel(modifier, saveLabel, actor, save.key),
                   ),
                 )}
               >
                 <span className="pf2e-d20">d20</span>
               </button>
               <span className="pf2e-skill__modifier">{signed(modifier)}</span>
-              <span className="pf2e-skill__name">{save.label}</span>
+              <span className="pf2e-skill__name">{saveLabel}</span>
               <RankSelect
                 rank={system.saves?.[save.key]?.rank}
                 minRank={system.saves?.[save.key]?.minRank}
@@ -4635,20 +5784,26 @@ export function SkillsTab({ system, actor, editable, updateSystem, onRoll }) {
         })}
       </ul>
 
-      <SectionHeader title="Атаки и защита" hint="Владение" />
+      <SectionHeader
+        title={t(
+          "PF2E.Platform.Sheet.AttacksAndDefense",
+          "Attacks and Defense",
+        )}
+        hint={t("PF2E.Platform.Sheet.Proficiency", "Proficiency")}
+      />
       <div className="pf2e-proficiency-columns">
         <div>
-          <h4>Атаки</h4>
+          <h4>{t("PF2E.Platform.Sheet.AttackProficiency", "Attacks")}</h4>
           {(Object.entries(system.proficiencies?.attacks || {})).map(([key, entry]) => (
             <div className="pf2e-proficiency-row" key={key}>
               <span className="pf2e-proficiency-row__name">
                 {key === "simple"
-                  ? "Простое"
+                  ? t("PF2E.Platform.Sheet.WeaponSimple", "Simple")
                   : key === "martial"
-                    ? "Воинское"
+                    ? t("PF2E.Platform.Sheet.WeaponMartial", "Martial")
                     : key === "advanced"
-                      ? "Экзотическое"
-                      : "Без оружия"}
+                      ? t("PF2E.Platform.Sheet.WeaponAdvanced", "Advanced")
+                      : t("PF2E.Platform.Sheet.WeaponUnarmed", "Unarmed")}
               </span>
               <span className="pf2e-proficiency-row__modifier">
                 {signed(proficiencyBonus(level, entry.rank))}
@@ -4663,17 +5818,20 @@ export function SkillsTab({ system, actor, editable, updateSystem, onRoll }) {
           ))}
         </div>
         <div>
-          <h4>Защита</h4>
+          <h4>{t("PF2E.Platform.Sheet.DefenseProficiency", "Defense")}</h4>
           {(Object.entries(system.proficiencies?.defenses || {})).map(([key, entry]) => (
             <div className="pf2e-proficiency-row" key={key}>
               <span className="pf2e-proficiency-row__name">
                 {key === "unarmored"
-                  ? "Без брони"
+                  ? t(
+                      "PF2E.Platform.Sheet.ArmorUnarmoredShort",
+                      "Unarmored",
+                    )
                   : key === "light"
-                    ? "Лёгкая"
+                    ? t("PF2E.Platform.Sheet.ArmorLightShort", "Light")
                     : key === "medium"
-                      ? "Средняя"
-                      : "Тяжёлая"}
+                      ? t("PF2E.Platform.Sheet.ArmorMediumShort", "Medium")
+                      : t("PF2E.Platform.Sheet.ArmorHeavyShort", "Heavy")}
               </span>
               <span className="pf2e-proficiency-row__modifier">
                 {signed(proficiencyBonus(level, entry.rank))}
@@ -4692,7 +5850,11 @@ export function SkillsTab({ system, actor, editable, updateSystem, onRoll }) {
       {loreEditor ? (
         <EntryEditorModal
           kind="lore"
-          title={loreEditor.id ? "Изменить знание" : "Новое знание"}
+          title={
+            loreEditor.id
+              ? t("PF2E.Platform.Sheet.EditLore", "Edit Lore")
+              : t("PF2E.Platform.Sheet.NewLore", "New Lore")
+          }
           initial={loreEditor}
           onSave={saveLore}
           onClose={() => setLoreEditor(null)}
@@ -4704,11 +5866,35 @@ export function SkillsTab({ system, actor, editable, updateSystem, onRoll }) {
 
 // ----------------------------------------------------------------- Effects
 
-export function EffectsTab({ system, editable, updateSystem }) {
+export function EffectsTab({
+  system,
+  items,
+  editable,
+  updateSystem,
+  onItemsChange,
+  activeAuras,
+}) {
+  const { t, language } = useTranslation();
   const [editor, setEditor] = useState(null);
   const [conditionDraft, setConditionDraft] = useState("blinded");
   const conditions = system.conditions || [];
   const effects = system.effects || [];
+  const auras = Array.isArray(activeAuras) ? activeAuras : [];
+  // Phase 11.2: timed `type: "effect"` actor items (dropped from the compendium).
+  const activeEffects = (Array.isArray(items) ? items : []).filter(
+    (item) => item && item.type === "effect",
+  );
+
+  const removeActiveEffect = (effect) => {
+    if (typeof onItemsChange !== "function") {
+      return;
+    }
+    onItemsChange(
+      (Array.isArray(items) ? items : []).filter(
+        (item) => item.id !== effect.id,
+      ),
+    );
+  };
 
   const addCondition = () => {
     if (!conditionDraft) {
@@ -4727,7 +5913,7 @@ export function EffectsTab({ system, editable, updateSystem }) {
           {
             id: nextEntryId("condition"),
             value: conditionDraft,
-            label: definition?.label || iwrLabel(conditionDraft),
+            label: conditionLabel(conditionDraft, language),
             value2: 0,
           },
         ],
@@ -4765,8 +5951,67 @@ export function EffectsTab({ system, editable, updateSystem }) {
   return (
     <section className="pf2e-tab pf2e-tab--effects">
       <SectionHeader
-        title="Состояния"
-        hint={conditions.length + " активно"}
+        title={t("PF2E.Platform.Aura.ActiveTitle", "Active Auras")}
+        hint={formatMessage(
+          t("PF2E.Platform.Aura.ActiveCount", "{count} affecting this token"),
+          { count: auras.length },
+        )}
+      />
+      <ol className="pf2e-effects-list pf2e-effects-list--auras">
+        {auras.length === 0 ? (
+          <li className="pf2e-empty">
+            {t(
+              "PF2E.Platform.Aura.None",
+              "No aura currently affects this character.",
+            )}
+          </li>
+        ) : (
+          auras.map((aura, index) => (
+            <li
+              className="pf2e-effect pf2e-effect--aura"
+              key={
+                (aura.sourceTokenId || "aura") +
+                ":" +
+                (aura.auraSlug || index) +
+                ":" +
+                index
+              }
+            >
+              <span className="pf2e-effect__icon">◎</span>
+              <span className="pf2e-effect__name">
+                {aura.label || aura.auraSlug || t("PF2E.Platform.Aura.Aura", "Aura")}
+              </span>
+              <span className="pf2e-effect__meta">
+                {formatMessage(
+                  t("PF2E.Platform.Aura.Source", "from {source}"),
+                  {
+                    source:
+                      aura.sourceName ||
+                      aura.sourceTokenId ||
+                      t("PF2E.Platform.Aura.UnknownSource", "an unknown source"),
+                  },
+                )}
+                {" · "}
+                {t(
+                  "PF2E.Platform.Aura." +
+                    String(aura.affects || "allies")
+                      .charAt(0)
+                      .toUpperCase() +
+                    String(aura.affects || "allies").slice(1).toLowerCase(),
+                  aura.affects || "allies",
+                )}
+              </span>
+            </li>
+          ))
+        )}
+      </ol>
+
+      <SectionHeader
+        title={t("PF2E.Platform.Sheet.Conditions", "Conditions")}
+        hint={formatMessage(
+          t("PF2E.Platform.Sheet.ActiveCount", "{count} active"),
+          { count: conditions.length },
+        )}
         actions={
           editable ? (
             <span className="pf2e-inline-add">
@@ -4777,12 +6022,12 @@ export function EffectsTab({ system, editable, updateSystem }) {
               >
                 {CONDITIONS.map((condition) => (
                   <option key={condition.value} value={condition.value}>
-                    {condition.label}
+                    {t(condition.labelKey, condition.label)}
                   </option>
                 ))}
               </select>
               <button type="button" className="pf2e-small-button" onClick={addCondition}>
-                + Добавить
+                {t("PF2E.Platform.Sheet.Add", "+ Add")}
               </button>
             </span>
           ) : null
@@ -4790,19 +6035,29 @@ export function EffectsTab({ system, editable, updateSystem }) {
       />
       <ol className="pf2e-effects-list">
         {conditions.length === 0 ? (
-          <li className="pf2e-empty">Активных состояний нет.</li>
+          <li className="pf2e-empty">
+            {t("PF2E.Platform.Sheet.NoConditions", "No active conditions.")}
+          </li>
         ) : (
           conditions.map((condition) => (
             <li className="pf2e-effect pf2e-effect--condition" key={condition.id}>
               <span className="pf2e-effect__icon">⚠</span>
-              <span className="pf2e-effect__name">{condition.label}</span>
-              <span className="pf2e-effect__meta">Состояние</span>
+              <span className="pf2e-effect__name">
+                {conditionLabel(condition.value, language) ||
+                  condition.label}
+              </span>
+              <span className="pf2e-effect__meta">
+                {t("PF2E.Platform.Sheet.Condition", "Condition")}
+              </span>
               {editable ? (
                 <div className="pf2e-item-controls">
                   <button
                     type="button"
                     className="pf2e-icon-button pf2e-icon-button--danger"
-                    title="Снять состояние"
+                    title={t(
+                      "PF2E.Platform.Sheet.RemoveCondition",
+                      "Remove condition",
+                    )}
                     onClick={() => removeCondition(condition)}
                   >
                     ✕
@@ -4815,19 +6070,89 @@ export function EffectsTab({ system, editable, updateSystem }) {
       </ol>
 
       <SectionHeader
-        title="Эффекты"
-        hint={effects.length + " шт."}
+        title={t("PF2E.Platform.Sheet.ActiveEffects", "Active Effects")}
+        hint={formatMessage(
+          t("PF2E.Platform.Sheet.EffectCount", "{count} entries"),
+          { count: activeEffects.length },
+        )}
+      />
+      <ol className="pf2e-effects-list pf2e-effects-list--active">
+        {activeEffects.length === 0 ? (
+          <li className="pf2e-empty">
+            {t(
+              "PF2E.Platform.Sheet.NoActiveEffects",
+              "Нет активных эффектов с длительностью.",
+            )}
+          </li>
+        ) : (
+          activeEffects.map((effect) => {
+            const remaining = EffectDuration.getEffectRemainingRounds(effect);
+            return (
+              <li className="pf2e-effect pf2e-effect--active" key={effect.id}>
+                <span className="pf2e-effect__icon">
+                  {effect.img ? (
+                    <img
+                      src={resolveIconPath(effect.img, {
+                        type: "effect",
+                        traits: effect.traits,
+                      })}
+                      alt=""
+                      loading="lazy"
+                      onError={handleIconError}
+                    />
+                  ) : (
+                    "✦"
+                  )}
+                </span>
+                <span className="pf2e-effect__name">{effect.name}</span>
+                {remaining !== null && remaining !== undefined ? (
+                  <span className="pf2e-effect__rounds">
+                    {formatMessage(
+                      t("PF2E.Platform.Effect.RoundsBadge", "{count} р."),
+                      { count: remaining },
+                    )}
+                  </span>
+                ) : null}
+                {editable ? (
+                  <div className="pf2e-item-controls">
+                    <button
+                      type="button"
+                      className="pf2e-icon-button pf2e-icon-button--danger"
+                      title={t(
+                        "PF2E.Platform.Sheet.RemoveCondition",
+                        "Remove effect",
+                      )}
+                      onClick={() => removeActiveEffect(effect)}
+                    >
+                      ✕
+                    </button>
+                  </div>
+                ) : null}
+              </li>
+            );
+          })
+        )}
+      </ol>
+
+      <SectionHeader
+        title={t("PF2E.Platform.Sheet.Effects", "Effects")}
+        hint={formatMessage(
+          t("PF2E.Platform.Sheet.EffectCount", "{count} entries"),
+          { count: effects.length },
+        )}
         actions={
           editable ? (
             <button type="button" className="pf2e-small-button" onClick={() => setEditor({})}>
-              + Добавить эффект
+              {t("PF2E.Platform.Sheet.AddEffect", "+ Add Effect")}
             </button>
           ) : null
         }
       />
       <ol className="pf2e-effects-list">
         {effects.length === 0 ? (
-          <li className="pf2e-empty">Эффектов нет.</li>
+          <li className="pf2e-empty">
+            {t("PF2E.Platform.Sheet.NoEffects", "No effects.")}
+          </li>
         ) : (
           effects.map((effect) => (
             <li className="pf2e-effect" key={effect.id}>
@@ -4841,7 +6166,7 @@ export function EffectsTab({ system, editable, updateSystem }) {
                   <button
                     type="button"
                     className="pf2e-icon-button"
-                    title="Изменить"
+                    title={t("PF2E.Platform.Sheet.Edit", "Edit")}
                     onClick={() => setEditor(effect)}
                   >
                     ✎
@@ -4849,7 +6174,7 @@ export function EffectsTab({ system, editable, updateSystem }) {
                   <button
                     type="button"
                     className="pf2e-icon-button pf2e-icon-button--danger"
-                    title="Удалить"
+                    title={t("PF2E.Platform.Sheet.Delete", "Delete")}
                     onClick={() => removeEffect(effect)}
                   >
                     ✕
@@ -4864,7 +6189,11 @@ export function EffectsTab({ system, editable, updateSystem }) {
       {editor ? (
         <EntryEditorModal
           kind="effect"
-          title={editor.id ? "Изменить эффект" : "Новый эффект"}
+          title={
+            editor.id
+              ? t("PF2E.Platform.Sheet.EditEffect", "Edit Effect")
+              : t("PF2E.Platform.Sheet.NewEffect", "New Effect")
+          }
           initial={editor}
           onSave={saveEffect}
           onClose={() => setEditor(null)}

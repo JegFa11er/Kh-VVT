@@ -16,6 +16,16 @@
  * payloads created before this slice; it is never used for live math.
  */
 
+const DyingAndRecovery = require("../Core/Rules/dying-and-recovery.js");
+const HeroPointsAndRest = require("../Core/Rules/hero-points-and-rest.js");
+const RuleElementsExt = require("../Core/Rules/rule-elements-ext.js");
+const RuleElementsAdvanced = require("../Core/Rules/rule-elements-advanced.js");
+const DamageAndAlterations = require("../Core/Rules/damage-and-alterations.js");
+const CritsShieldFastHealing = require("../Core/Rules/crits-shield-fasthealing.js");
+const AdvancedMechanics = require("../Core/Rules/advanced-mechanics.js");
+
+const HERO_POINTS_MAX = HeroPointsAndRest.HERO_POINTS_MAX;
+
 const ABILITY_KEYS = Object.freeze(["str", "dex", "con", "int", "wis", "cha"]);
 
 const SAVE_DEFINITIONS = Object.freeze([
@@ -173,6 +183,261 @@ function rankOf(value) {
 function maxRank(a, b) {
   return Math.max(clampRank(a), clampRank(b));
 }
+
+// ---------------------------------------------------------------------------
+// Phase 9.1: Dying / Wounded / Doomed single source of truth
+// ---------------------------------------------------------------------------
+
+const DEATH_CONDITION_SLUGS = Object.freeze([
+  "dying",
+  "wounded",
+  "doomed",
+  "unconscious",
+  "dead",
+]);
+
+const DEATH_CONDITION_LABELS = Object.freeze({
+  dying: "Dying",
+  wounded: "Wounded",
+  doomed: "Doomed",
+  unconscious: "Unconscious",
+  dead: "Dead",
+});
+
+function clampConditionStage(value, max, min) {
+  const floor = min === undefined ? 0 : min;
+  const number = Math.trunc(Number(value) || 0);
+  return Math.max(floor, Math.min(max, number));
+}
+
+/**
+ * Read a condition slug from every shape used by the sheet and by Foundry:
+ * `value: "dying"`, `name: "dying"`, `slug: "dying"`, or a nested
+ * `value: { value: "dying" }` document.
+ */
+function conditionSlugOf(entry) {
+  if (!entry || typeof entry !== "object") {
+    return null;
+  }
+  if (typeof entry.value === "string" && entry.value.trim() !== "") {
+    return entry.value.trim().toLowerCase();
+  }
+  if (typeof entry.slug === "string" && entry.slug.trim() !== "") {
+    return entry.slug.trim().toLowerCase();
+  }
+  if (typeof entry.name === "string" && entry.name.trim() !== "") {
+    return entry.name.trim().toLowerCase();
+  }
+  if (entry.value && typeof entry.value === "object") {
+    for (const key of ["value", "slug", "name"]) {
+      if (
+        typeof entry.value[key] === "string" &&
+        entry.value[key].trim() !== ""
+      ) {
+        return entry.value[key].trim().toLowerCase();
+      }
+    }
+  }
+  return null;
+}
+
+/** Read the numeric stage of a valued condition from all supported shapes. */
+function conditionStageOf(entry) {
+  if (!entry || typeof entry !== "object") {
+    return null;
+  }
+  const nested =
+    entry.value !== null && typeof entry.value === "object"
+      ? entry.value
+      : null;
+  const systemValue = asObject(entry.system).value;
+  const candidates = [
+    entry.value2,
+    entry.stage,
+    nested ? nested.value2 : undefined,
+    nested ? nested.value : undefined,
+    nested ? nested.stage : undefined,
+    systemValue && typeof systemValue === "object"
+      ? systemValue.value2
+      : undefined,
+    systemValue && typeof systemValue === "object"
+      ? systemValue.value
+      : undefined,
+    systemValue,
+  ];
+  for (const candidate of candidates) {
+    if (candidate === undefined || candidate === null || candidate === "") {
+      continue;
+    }
+    const number = Number(candidate);
+    if (Number.isFinite(number)) {
+      return Math.max(0, Math.trunc(number));
+    }
+  }
+  return null;
+}
+
+function readAttributeStage(attributes, key) {
+  const node = asObject(attributes)[key];
+  const raw = node !== null && typeof node === "object" ? node.value : node;
+  if (raw === true) {
+    return 1;
+  }
+  if (raw === false) {
+    return 0;
+  }
+  const number = Number(raw);
+  return Number.isFinite(number) ? Math.max(0, Math.trunc(number)) : 0;
+}
+
+/**
+ * Canonical Dying / Wounded / Doomed state for one actor system.
+ *
+ * `system.conditions` is the presentation source of truth (token badges and
+ * the Top-Right Effects HUD), while `system.attributes.*` mirrors the numeric
+ * values for macros and rules code. Conditions win; the legacy attributes are
+ * accepted as a compatibility fallback.
+ */
+function readDyingState(system) {
+  const source = asObject(system);
+  const conditions = asArray(source.conditions);
+  const attributes = asObject(source.attributes);
+
+  const find = (slug) =>
+    conditions.find((entry) => conditionSlugOf(entry) === slug) || null;
+
+  const stage = (slug) => {
+    const entry = find(slug);
+    const value = entry ? conditionStageOf(entry) : null;
+    return value === null ? 0 : value;
+  };
+
+  const dying = Math.max(stage("dying"), readAttributeStage(attributes, "dying"));
+  const wounded = Math.max(
+    stage("wounded"),
+    readAttributeStage(attributes, "wounded"),
+  );
+  const doomed = Math.max(
+    stage("doomed"),
+    readAttributeStage(attributes, "doomed"),
+  );
+  const dead =
+    Boolean(find("dead")) || readAttributeStage(attributes, "dead") > 0;
+  const unconscious =
+    Boolean(find("unconscious")) ||
+    dying > 0 ||
+    readAttributeStage(attributes, "unconscious") > 0;
+
+  return {
+    dying: clampConditionStage(dying, 4),
+    wounded: clampConditionStage(wounded, 3),
+    doomed: clampConditionStage(doomed, 3),
+    dead,
+    unconscious,
+    maxDying: DyingAndRecovery.getMaxDying(doomed),
+  };
+}
+
+function replaceConditionEntry(conditions, slug, active, stage) {
+  const index = conditions.findIndex(
+    (entry) => conditionSlugOf(entry) === slug,
+  );
+  if (!active) {
+    if (index !== -1) {
+      conditions.splice(index, 1);
+    }
+    return;
+  }
+  const existing = index === -1 ? null : conditions[index];
+  const next = {
+    ...(existing && typeof existing === "object" ? existing : {}),
+    id:
+      existing && typeof existing.id === "string" && existing.id !== ""
+        ? existing.id
+        : "condition-" + slug,
+    value: slug,
+    label:
+      existing && typeof existing.label === "string" && existing.label !== ""
+        ? existing.label
+        : DEATH_CONDITION_LABELS[slug] || slug,
+  };
+  if (stage > 0) {
+    next.value2 = stage;
+  }
+  if (index === -1) {
+    conditions.push(next);
+  } else {
+    conditions[index] = next;
+  }
+}
+
+/**
+ * Apply Dying / Wounded / Doomed / Unconscious / Dead changes to a system in
+ * one place. Every caller supplies only the values it touched; the remaining
+ * state is read from the system. Reaching `maxDying` replaces Dying with Dead
+ * and removes Unconscious, exactly like the Remastered death rules.
+ *
+ * @param {object} system actor system payload (mutated in place)
+ * @param {{dying?:number,wounded?:number,doomed?:number,unconscious?:boolean,dead?:boolean}} [overrides]
+ * @returns {object} the same system, now synchronised
+ */
+function synchronizeDyingConditions(system, overrides) {
+  const target =
+    system !== null && typeof system === "object" ? system : {};
+  const opts = asObject(overrides);
+  const current = readDyingState(target);
+
+  let dying = current.dying;
+  let wounded = current.wounded;
+  let doomed = current.doomed;
+  let dead = current.dead;
+  let unconscious = current.unconscious;
+
+  if (opts.dying !== undefined) {
+    dying = clampConditionStage(opts.dying, 4);
+  }
+  if (opts.wounded !== undefined) {
+    wounded = clampConditionStage(opts.wounded, 3);
+  }
+  if (opts.doomed !== undefined) {
+    doomed = clampConditionStage(opts.doomed, 3);
+  }
+  if (opts.unconscious !== undefined) {
+    unconscious = Boolean(opts.unconscious);
+  }
+  if (opts.dead !== undefined) {
+    dead = Boolean(opts.dead);
+  }
+
+  const maxDying = DyingAndRecovery.getMaxDying(doomed);
+  if (dying > 0 && dying >= maxDying) {
+    dead = true;
+  }
+  if (dead) {
+    dying = 0;
+    unconscious = false;
+  } else if (dying > 0) {
+    // Dying always includes Unconscious; a caller cannot leave a dying actor awake.
+    unconscious = true;
+  }
+
+  const conditions = asArray(target.conditions).slice();
+  replaceConditionEntry(conditions, "dying", dying > 0, dying);
+  replaceConditionEntry(conditions, "wounded", wounded > 0, wounded);
+  replaceConditionEntry(conditions, "doomed", doomed > 0, doomed);
+  replaceConditionEntry(conditions, "unconscious", unconscious, 0);
+  replaceConditionEntry(conditions, "dead", dead, 0);
+  target.conditions = conditions;
+
+  const attributes = asObject(target.attributes);
+  attributes.dying = { value: dying, max: maxDying };
+  attributes.wounded = { value: wounded, max: 3 };
+  attributes.doomed = { value: doomed, max: 3 };
+  target.attributes = attributes;
+
+  return target;
+}
+
 
 /**
  * Step 5.5: minimum skill ranks granted by the selected background and class.
@@ -379,7 +644,7 @@ function readRollOptionFlags(system) {
   return result;
 }
 
-function activeRollOptions(system) {
+function activeRollOptions(system, rawItems) {
   const flags = readRollOptionFlags(system);
   const active = new Set(
     Object.keys(flags).filter((key) => flags[key] === true),
@@ -387,6 +652,27 @@ function activeRollOptions(system) {
   for (const toggle of asArray(system && system.toggles)) {
     if (toggle && toggle.enabled === true && toggle.option) {
       active.add(String(toggle.option).trim().toLowerCase());
+    }
+  }
+  // Phase 9.3: ChoiceSet selections (actor flags and per-item flags) become
+  // active RollOptions so FlatModifier / DamageDice predicates can see them
+  // immediately after preparation.
+  for (const option of asArray(system && system.ruleChoiceOptions)) {
+    const key = String(option || "").trim().toLowerCase();
+    if (key !== "") {
+      active.add(key);
+    }
+  }
+  if (Array.isArray(rawItems)) {
+    const choiceOptions = RuleElementsExt.collectChoiceRollOptions({
+      system,
+      items: rawItems,
+    });
+    for (const option of choiceOptions) {
+      const key = String(option || "").trim().toLowerCase();
+      if (key !== "") {
+        active.add(key);
+      }
     }
   }
   return active;
@@ -454,8 +740,76 @@ function itemTraitsForRules(item) {
   return traitListFrom(item, asObject(item.system));
 }
 
+/**
+ * Condition slugs currently present on the actor (`system.conditions`).
+ */
+function conditionSlugsOf(system) {
+  return asArray(system && system.conditions)
+    .map((entry) => conditionSlugOf(entry))
+    .filter(Boolean);
+}
+
+/**
+ * Slug identifiers of the actor's active effects. Reads the manually-managed
+ * `system.effects` list plus the `system.effectSlugs` snapshot materialised by
+ * `prepareActorSystem` from `actor.items` of type `effect` (BattleForm and
+ * other dropped effect documents).
+ */
+function effectSlugsOf(system) {
+  const slugs = new Set();
+  const add = (entry) => {
+    if (!entry || typeof entry !== "object") {
+      return;
+    }
+    for (const key of ["slug", "value", "name", "id"]) {
+      const raw = entry[key];
+      if (typeof raw === "string" && raw.trim() !== "") {
+        slugs.add(raw.trim().toLowerCase());
+      }
+    }
+    if (typeof entry.name === "string" && entry.name.trim() !== "") {
+      slugs.add(slugify(entry.name));
+    }
+  };
+  for (const effect of asArray(system && system.effects)) {
+    add(effect);
+  }
+  for (const slug of asArray(system && system.effectSlugs)) {
+    if (typeof slug === "string" && slug.trim() !== "") {
+      slugs.add(slug.trim().toLowerCase());
+    }
+  }
+  return slugs;
+}
+
+/** Trait slugs of an optional predicate target context (`target:trait:*`). */
+function targetTraitSlugs(targetContext) {
+  if (!targetContext || typeof targetContext !== "object") {
+    return [];
+  }
+  if (Array.isArray(targetContext.traits)) {
+    return targetContext.traits
+      .map((trait) => String(trait).trim().toLowerCase())
+      .filter(Boolean);
+  }
+  if (typeof targetContext.traits === "string") {
+    return splitTraitList(targetContext.traits);
+  }
+  return [];
+}
+
+/** Condition slugs of an optional predicate target context (`target:condition:*`). */
+function targetConditionSlugs(targetContext) {
+  if (!targetContext || typeof targetContext !== "object") {
+    return [];
+  }
+  return asArray(targetContext.conditions)
+    .map((entry) => conditionSlugOf(entry))
+    .filter(Boolean);
+}
+
 /** Evaluate the subset of Foundry predicates that can be resolved locally. */
-function rulePredicatesPass(predicate, system, item) {
+function rulePredicatesPass(predicate, system, item, targetContext) {
   if (predicate === undefined || predicate === null) {
     return true;
   }
@@ -466,9 +820,18 @@ function rulePredicatesPass(predicate, system, item) {
   const classes = actorClassIdentifiers(system);
   const options = activeRollOptions(system);
   const traits = itemTraitsForRules(item);
+  const selfConditions = conditionSlugsOf(system);
+  const selfEffects = effectSlugsOf(system);
+  const targetTraits = targetTraitSlugs(targetContext);
+  const targetConditions = targetConditionSlugs(targetContext);
   return list.every((entry) => {
     if (typeof entry === "string") {
       const normalized = entry.trim().toLowerCase();
+      // Phase 9.3: fully-qualified ChoiceSet options such as
+      // `barbarian:instinct:dragon` are stored verbatim in the active set.
+      if (options.has(normalized)) {
+        return true;
+      }
       const separator = normalized.indexOf(":");
       if (separator === -1) {
         // Bare option names, e.g. `ageless-patience`.
@@ -478,6 +841,27 @@ function rulePredicatesPass(predicate, system, item) {
       const value = normalized.slice(separator + 1).trim();
       if (namespace === "class") {
         return classes.includes(value);
+      }
+      if (namespace === "self") {
+        // Phase 11.5: self:condition:<slug> / self:effect:<slug>.
+        if (value.startsWith("condition:")) {
+          return selfConditions.includes(value.slice("condition:".length));
+        }
+        if (value.startsWith("effect:")) {
+          return selfEffects.has(value.slice("effect:".length));
+        }
+        return false;
+      }
+      if (namespace === "target") {
+        // Phase 11.5: target:trait:<slug> / target:condition:<slug> (only when
+        // a target context was supplied).
+        if (value.startsWith("trait:")) {
+          return targetTraits.includes(value.slice("trait:".length));
+        }
+        if (value.startsWith("condition:")) {
+          return targetConditions.includes(value.slice("condition:".length));
+        }
+        return false;
       }
       if (namespace === "item") {
         const itemSystem = asObject(item && item.system);
@@ -504,16 +888,16 @@ function rulePredicatesPass(predicate, system, item) {
     if (entry !== null && typeof entry === "object") {
       if (Array.isArray(entry.or)) {
         return entry.or.some((nested) =>
-          rulePredicatesPass([nested], system, item),
+          rulePredicatesPass([nested], system, item, targetContext),
         );
       }
       if (Array.isArray(entry.and)) {
         return entry.and.every((nested) =>
-          rulePredicatesPass([nested], system, item),
+          rulePredicatesPass([nested], system, item, targetContext),
         );
       }
       if (entry.not !== undefined) {
-        return !rulePredicatesPass([entry.not], system, item);
+        return !rulePredicatesPass([entry.not], system, item, targetContext);
       }
     }
     return false;
@@ -1389,6 +1773,9 @@ function createDefaultCharacterSystem() {
     attributes: {
       hp: { value: 10, max: 10, temp: 0 },
       ac: { value: 10, modifiers: [] },
+      dying: { value: 0, max: 4 },
+      wounded: { value: 0, max: 3 },
+      doomed: { value: 0, max: 3 },
       shield: {
         hp: { value: 0, max: 0 },
         ac: 0,
@@ -1469,6 +1856,8 @@ function createDefaultCharacterSystem() {
     // known non-cantrip focus spells unless `override` turns on a manual value.
     resources: {
       focus: { value: 0, max: 0, cap: FOCUS_POOL_CAP, override: false },
+      // Phase 10.4: new characters start with 1 of their 3 Hero Points.
+      heroPoints: { value: 1, max: HERO_POINTS_MAX },
     },
     feats: {
       ancestry: [],
@@ -1690,6 +2079,20 @@ function normalizeCharacterSystem(raw) {
     cap: FOCUS_POOL_CAP,
     override: focusSource.override === true,
   };
+  // Phase 10.4: PF2e Remastered grants every character up to 3 Hero Points and
+  // a fresh character starts with 1. A missing value defaults to 1; the max is
+  // always the rules constant so authored data can never exceed it.
+  const heroSource = asObject(system.resources.heroPoints);
+  system.resources.heroPoints = {
+    value: Math.max(
+      0,
+      Math.min(
+        HERO_POINTS_MAX,
+        Math.trunc(asNumber(heroSource.value, 1)),
+      ),
+    ),
+    max: HERO_POINTS_MAX,
+  };
 
   system.strikes = asArray(system.strikes)
     .filter((strike) => strike && typeof strike.name === "string")
@@ -1783,17 +2186,30 @@ function normalizeCharacterSystem(raw) {
     }));
 
   system.conditions = asArray(system.conditions)
-    .filter((condition) => condition && typeof condition.value === "string")
-    .map((condition, index) => ({
-      ...clone(condition),
-      id:
-        typeof condition.id === "string"
-          ? condition.id
-          : "condition-" + (index + 1),
-      value: condition.value,
-      label: asString(condition.label, condition.value),
-      value2: asNumber(condition.value2, 0),
-    }));
+    .map((condition, index) => {
+      if (!condition || typeof condition !== "object") {
+        return null;
+      }
+      const slug = conditionSlugOf(condition);
+      if (!slug) {
+        return null;
+      }
+      const stage = conditionStageOf(condition);
+      return {
+        ...clone(condition),
+        id:
+          typeof condition.id === "string"
+            ? condition.id
+            : "condition-" + (index + 1),
+        value: slug,
+        label: asString(
+          condition.label,
+          DEATH_CONDITION_LABELS[slug] || slug,
+        ),
+        value2: stage === null ? asNumber(condition.value2, 0) : stage,
+      };
+    })
+    .filter(Boolean);
 
   return system;
 }
@@ -2196,12 +2612,16 @@ function sourceBaseHp(system, items, detailKey, itemType) {
 
 /**
  * PF2e Remastered maximum HP:
- * `ancestryHP + (classHP + Constitution modifier) * level`.
+ * `ancestryHP + (classHP + Constitution modifier) * level + ruleBonus`.
+ *
+ * `ruleBonus` collects FlatModifier rules with the `hp` selector (e.g.
+ * Toughness: `value: "@actor.level"`). It is re-derived from `ruleModifiers` on
+ * every preparation, so repeated `prepareActorData()` calls never stack it.
  *
  * Returns `null` when the actor has not selected both sources yet, so a
  * manually entered maximum is not overwritten by an incomplete formula.
  */
-function maxHpBreakdown(system, items) {
+function maxHpBreakdown(system, items, hpRuleBonus) {
   const ancestryHp = sourceBaseHp(system, items, "ancestry", "ancestry");
   const classHp = sourceBaseHp(system, items, "class", "class");
   if (ancestryHp === null || classHp === null) {
@@ -2209,8 +2629,12 @@ function maxHpBreakdown(system, items) {
   }
   const level = Math.max(1, Math.trunc(asNumber(system.details?.level?.value, 1)));
   const conMod = abilityMod(system, "con");
-  const max = Math.max(1, ancestryHp + (classHp + conMod) * level);
-  return { max, ancestryHp, classHp, conMod, level };
+  const ruleBonus =
+    hpRuleBonus !== undefined && hpRuleBonus !== null && Number.isFinite(Number(hpRuleBonus))
+      ? Math.trunc(Number(hpRuleBonus))
+      : ruleModifierTotal(system, "hp");
+  const max = Math.max(1, ancestryHp + (classHp + conMod) * level + ruleBonus);
+  return { max, ancestryHp, classHp, conMod, level, ruleBonus };
 }
 
 function isUnarmedStrike(strike) {
@@ -2290,13 +2714,20 @@ function weaponStrike(item, system) {
   // stacking keeps only the highest of the same type.
   const potency = Math.max(0, Math.trunc(asNumber(item.potency, 0)));
   const itemAttack = Math.max(asNumber(item.attackBonus, 0), potency);
+  const rawBaseDamage =
+    (typeof item.baseDamage === "string" && item.baseDamage.trim() !== ""
+      ? item.baseDamage.trim()
+      : stripStaticDamageBonus(item.damage)) || "1d6";
+  // PF2e Remastered two-hand-dX: while the weapon is held in two hands the
+  // trait replaces the base damage die *before* the striking rune adds dice.
+  // 1d8 + two-hand-d12 + striking => 2d12.
+  const twoHand = DamageAndAlterations.applyTwoHandTrait(
+    rawBaseDamage,
+    traits,
+    item.handsHeld,
+  );
   const baseDamage =
-    applyStrikingRune(
-      (typeof item.baseDamage === "string" && item.baseDamage.trim() !== ""
-        ? item.baseDamage.trim()
-        : stripStaticDamageBonus(item.damage)) || "1d6",
-      item.striking,
-    ) || "1d6";
+    applyStrikingRune(twoHand.baseDamage, item.striking) || "1d6";
 
   let damageBonus;
   if (!ranged) {
@@ -2334,12 +2765,153 @@ function weaponStrike(item, system) {
     map2,
     agile,
     handsHeld: Math.max(0, Math.trunc(asNumber(item.handsHeld, 0))),
+    weaponCategory: category,
+    twoHandApplied: Boolean(twoHand.appliedTwoHand),
     baseDamage,
     damage: baseDamage + (damageBonus === 0 ? "" : signed(damageBonus)),
     damageBonus,
     damageType: asString(item.damageType, "untyped"),
     traits: asString(item.traits),
+    group: String(asObject(item.system).weaponType || "").toLowerCase() || null,
+    critTraits: CritsShieldFastHealing.extractCritTraits(traits, item.striking),
     unarmed: false,
+  };
+}
+
+/**
+ * Build one generated Strike from a `RuleElement: Strike` entry
+ * (`src/module/rules/rule-element/strike.ts`). The attack uses the weapon
+ * category's proficiency rank, Strength unless the strike is ranged/finesse,
+ * and the Remastered MAP (-5/-10 or -4/-8 for agile). Melee damage includes
+ * the Strength modifier; ranged strikes do not.
+ */
+function ruleStrike(entry, system) {
+  const category = ATTACK_KEYS.includes(entry.category)
+    ? entry.category
+    : "unarmed";
+  const proficiency = proficiencyBonus(
+    system.details?.level?.value,
+    system.proficiencies?.attacks?.[category]?.rank,
+  );
+  const ranged = entry.isRanged === true;
+  const finesse = entry.isFinesse === true;
+  const attackAbility = ranged || finesse ? "dex" : "str";
+  const attack = abilityMod(system, attackAbility) + proficiency;
+  const agile = entry.isAgile === true;
+  const map = agile ? -4 : -5;
+  const map2 = agile ? -8 : -10;
+  const damageBonus = ranged ? 0 : abilityMod(system, "str");
+  const baseDamage = `${Math.max(1, Math.trunc(asNumber(entry.dice, 1)))}${entry.die || "d4"}`;
+  const traits = asArray(entry.traits).map((trait) =>
+    String(trait || "").trim().toLowerCase(),
+  );
+  if (category === "unarmed" && !traits.includes("unarmed")) {
+    traits.push("unarmed");
+  }
+  const slug = asString(entry.slug) || slugify(entry.name);
+
+  return {
+    id: asString(entry.id) || `rule-strike-${slug}`,
+    itemId: entry.sourceItemId || null,
+    source: "rule",
+    ruleItemId: entry.sourceItemId || null,
+    ruleSlug: slug,
+    slug,
+    name: asString(entry.name, "Unarmed Strike"),
+    img: null,
+    attack,
+    attackAbility,
+    proficiency,
+    itemBonus: 0,
+    potency: 0,
+    striking: 0,
+    attackMap: attack + map,
+    attackMap2: attack + map2,
+    map,
+    map2,
+    agile,
+    handsHeld: 1,
+    weaponCategory: category,
+    ranged,
+    range: entry.range || null,
+    group: asString(entry.group) || null,
+    baseDamage,
+    damage: baseDamage + (damageBonus === 0 ? "" : signed(damageBonus)),
+    damageBonus,
+    damageType: asString(entry.damageType, "untyped"),
+    traits: traits.join(", "),
+    unarmed: category === "unarmed" || traits.includes("unarmed"),
+  };
+}
+
+/** Selector match used by the DamageDice rule element (`strike-damage`, `all`, `<slug>-damage`). */
+function damageDiceAppliesToStrike(dice, strike) {
+  const selectors = asArray(dice.selectors).map((selector) =>
+    String(selector || "").trim().toLowerCase(),
+  );
+  if (selectors.length === 0) {
+    return false;
+  }
+  const slug = String(
+    strike.slug || strike.ruleSlug || slugify(strike.name),
+  ).toLowerCase();
+  const aliases = new Set(["all", "damage", "strike-damage", slug, `${slug}-damage`]);
+  if (strike.source === "weapon") {
+    aliases.add("weapon-damage");
+  }
+  if (strike.unarmed === true) {
+    aliases.add("unarmed-damage");
+  }
+  return selectors.some((selector) => aliases.has(selector));
+}
+
+/**
+ * Apply collected DamageDice bonuses to one strike. The base formula is
+ * rebuilt from `baseDamage` + the static modifier on every preparation, so a
+ * re-derived actor never accumulates duplicate dice.
+ */
+function applyBonusDamageDice(strike, bonusDice) {
+  const matching = [];
+  const seen = new Set();
+  for (const dice of asArray(bonusDice)) {
+    if (!damageDiceAppliesToStrike(dice, strike)) {
+      continue;
+    }
+    const key = [
+      dice.sourceItemId || "",
+      dice.label || "",
+      dice.formula || "",
+      dice.damageType || "",
+    ].join("|");
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    matching.push(dice);
+  }
+
+  const explicitBase =
+    typeof strike.baseDamage === "string" && strike.baseDamage.trim() !== ""
+      ? strike.baseDamage.trim()
+      : stripStaticDamageBonus(strike.damage);
+  const baseDamage = explicitBase || "1d6";
+  const damageBonus = Number.isFinite(Number(strike.damageBonus))
+    ? Math.trunc(Number(strike.damageBonus))
+    : staticDamageBonus(strike.damage);
+  let damage = baseDamage + (damageBonus === 0 ? "" : signed(damageBonus));
+  for (const dice of matching) {
+    damage += ` + ${dice.formula}`;
+    if (dice.damageType) {
+      damage += ` [${dice.damageType}]`;
+    }
+  }
+
+  return {
+    ...strike,
+    baseDamage,
+    damageBonus,
+    damage,
+    bonusDamageDice: matching,
   };
 }
 
@@ -2350,13 +2922,21 @@ function weaponStrike(item, system) {
  * strikes are preserved, but authored weapon strikes whose source item is no
  * longer held are removed. The unarmed strike is always available.
  */
-function prepareStrikes(system) {
+function prepareStrikes(system, rawRuleItems) {
   const items = asArray(system.inventory?.items);
   const itemById = new Map(items.map((item) => [item.id, item]));
 
   const authored = asArray(system.strikes).filter((strike) => {
     if (strike.source === "weapon" || String(strike.id).startsWith("strike-weapon-")) {
       // Previously generated: regenerate from the current inventory state.
+      return false;
+    }
+    if (
+      strike.source === "rule" ||
+      String(strike.id).startsWith("rule-strike-") ||
+      String(strike.id).startsWith("strike-rule-")
+    ) {
+      // Phase 9.3: RuleElement: Strike attacks are regenerated on every pass.
       return false;
     }
     if (strike.itemId) {
@@ -2382,28 +2962,159 @@ function prepareStrikes(system) {
     strMod + proficiencyBonus(system.details?.level?.value, unarmedRank);
   const strikes = ensureUnarmedStrike([...authored, ...weaponStrikes]);
 
-  return strikes.map((strike) => {
-    if (!isUnarmedStrike(strike)) {
-      return strike;
-    }
-    const baseDamage =
+  // Phase 9.3: feats/effects can grant ephemeral strikes (claws, bites, battle
+  // forms). They are appended after the basic fist so the default unarmed
+  // strike stays available.
+  const ruleItems = Array.isArray(rawRuleItems)
+    ? rawRuleItems
+    : items;
+  const predicateFn = (predicate, item) =>
+    rulePredicatesPass(predicate, system, item);
+  const generatedStrikes = RuleElementsExt.collectRuleStrikes(
+    ruleItems,
+    system,
+    predicateFn,
+  ).map((entry) => ruleStrike(entry, system));
+  const bonusDice = RuleElementsExt.collectDamageDice(
+    ruleItems,
+    system,
+    predicateFn,
+  );
+  // Phase 11.3: ItemAlteration / DamageAlteration rules (Powerful Fist,
+  // Deadly Simplicity, damage-type and trait changes). They are collected once
+  // per preparation and applied to every strike through the centralised
+  // die-step pipeline, which caps a weapon at a single upgrade step.
+  const alterations = DamageAndAlterations.collectItemAndDamageAlterations(
+    ruleItems,
+    system,
+    predicateFn,
+  );
+
+  return [...strikes, ...generatedStrikes].map((strike) => {
+    // Persisted strikes (the default fist and authored attacks) carry the
+    // rule-engine snapshot from their previous preparation. Restoring the
+    // pristine inputs keeps die upgrades and flat damage bonuses idempotent
+    // when the prepared system is written back to `actor.system`.
+    const previous = asObject(strike.ruleEngine);
+    const currentBaseDamage =
       (typeof strike.baseDamage === "string" && strike.baseDamage.trim() !== ""
         ? strike.baseDamage.trim()
         : stripStaticDamageBonus(strike.damage)) || "1d4";
-    const agile = splitTraitList(strike.traits).includes("agile");
-    return {
+    const sourceBaseDamage =
+      typeof previous.alteredBaseDamage === "string" &&
+      previous.alteredBaseDamage === currentBaseDamage &&
+      typeof previous.baseDamage === "string" &&
+      previous.baseDamage.trim() !== ""
+        ? previous.baseDamage
+        : currentBaseDamage;
+    const currentDamageBonus = Number.isFinite(Number(strike.damageBonus))
+      ? Math.trunc(Number(strike.damageBonus))
+      : staticDamageBonus(strike.damage);
+    const sourceDamageBonus =
+      previous.damageBonus !== undefined &&
+      Math.trunc(Number(previous.damageBonus)) === currentDamageBonus &&
+      Number.isFinite(Number(previous.baseDamageBonus))
+        ? Math.trunc(Number(previous.baseDamageBonus))
+        : currentDamageBonus;
+    const currentTraits = asString(strike.traits);
+    const sourceTraits =
+      typeof previous.alteredTraits === "string" &&
+      previous.alteredTraits === currentTraits
+        ? asString(previous.baseTraits)
+        : currentTraits;
+    const currentDamageType = asString(strike.damageType, "untyped");
+    const sourceDamageType =
+      typeof previous.alteredDamageType === "string" &&
+      previous.alteredDamageType === currentDamageType
+        ? asString(previous.baseDamageType, currentDamageType)
+        : currentDamageType;
+
+    let prepared = {
       ...strike,
-      unarmed: true,
-      baseDamage,
-      attack: attackBonus,
-      attackAbility: "str",
-      attackMap: attackBonus + (agile ? -4 : -5),
-      attackMap2: attackBonus + (agile ? -8 : -10),
-      map: agile ? -4 : -5,
-      map2: agile ? -8 : -10,
-      agile,
-      damage: baseDamage + (strMod === 0 ? "" : signed(strMod)),
-      damageBonus: strMod,
+      baseDamage: sourceBaseDamage,
+      damageBonus: sourceDamageBonus,
+      damageType: sourceDamageType,
+      traits: sourceTraits,
+    };
+    if (isUnarmedStrike(strike)) {
+      const baseDamage = sourceBaseDamage;
+      const agile = splitTraitList(sourceTraits).includes("agile");
+      // Rule strikes already carry their own attack/damage math; only the
+      // default fist is recalculated here.
+      const isGenerated = strike.source === "rule";
+      const attack = isGenerated
+        ? asNumber(strike.attack, 0)
+        : attackBonus;
+      const ability = isGenerated
+        ? asString(strike.attackAbility, "str")
+        : "str";
+      const baseAttack = isGenerated
+        ? asNumber(strike.attack, 0)
+        : attackBonus;
+      const damageBonus = isGenerated
+        ? asNumber(strike.damageBonus, 0)
+        : strMod;
+      prepared = {
+        ...prepared,
+        unarmed: true,
+        baseDamage,
+        attack: baseAttack,
+        attackAbility: ability,
+        attackMap: attack + (agile ? -4 : -5),
+        attackMap2: attack + (agile ? -8 : -10),
+        map: agile ? -4 : -5,
+        map2: agile ? -8 : -10,
+        agile,
+        damage: baseDamage + (damageBonus === 0 ? "" : signed(damageBonus)),
+        damageBonus,
+      };
+    }
+
+    // 1) Strike-level die / type / trait alterations.
+    prepared = DamageAndAlterations.applyStrikeAlterations(prepared, alterations);
+
+    // 2) FlatModifier damage selectors with PF2e typed stacking. The bonus is
+    // added after alterations so Rage / Weapon Specialization ride on the
+    // final die (including two-hand and ItemAlteration upgrades).
+    const damageModifiers = DamageAndAlterations.collectStrikeDamageModifiers(
+      system,
+      prepared,
+      combineRuleModifierEntries,
+    );
+    const ruleDamageBonus = Math.trunc(asNumber(damageModifiers.total, 0));
+    const effectiveDamageBonus = asNumber(prepared.damageBonus, 0) + ruleDamageBonus;
+    prepared = {
+      ...prepared,
+      damageBonus: effectiveDamageBonus,
+      ruleDamageBonus,
+      ruleDamageModifiers: damageModifiers.entries,
+      damage:
+        prepared.baseDamage +
+        (effectiveDamageBonus === 0 ? "" : signed(effectiveDamageBonus)),
+    };
+
+    // 3) DamageDice rules are appended last; the base formula is rebuilt from
+    // `baseDamage` + `damageBonus` so a re-derived actor never duplicates dice.
+    const withDice = applyBonusDamageDice(prepared, bonusDice);
+    return {
+      ...withDice,
+      // Phase 11.4: deadly-dX / fatal-dX are recomputed from the final altered
+      // traits and the Striking rank, so crit buttons can never drift from the
+      // prepared weapon.
+      critTraits: CritsShieldFastHealing.extractCritTraits(
+        withDice.traits,
+        withDice.striking,
+      ),
+      ruleEngine: {
+        baseDamage: sourceBaseDamage,
+        alteredBaseDamage: prepared.baseDamage,
+        baseDamageBonus: sourceDamageBonus,
+        damageBonus: effectiveDamageBonus,
+        baseTraits: sourceTraits,
+        alteredTraits: prepared.traits,
+        baseDamageType: sourceDamageType,
+        alteredDamageType: prepared.damageType,
+      },
     };
   });
 }
@@ -3505,11 +4216,375 @@ function encumbranceState(system) {
 // ---------------------------------------------------------------------------
 
 /**
+ * Turn aura memberships into synthetic effect documents understood by
+ * `collectRuleModifiers`. The id is stable per source/aura so repeated
+ * preparations cannot duplicate the same bonus inside one evaluation.
+ */
+function auraRuleItems(activeAuras) {
+  const result = [];
+  const seen = new Set();
+  for (const membership of asArray(activeAuras)) {
+    if (!membership || typeof membership !== "object") {
+      continue;
+    }
+    const rules = asArray(membership.rules).filter(
+      (rule) => rule !== null && typeof rule === "object",
+    );
+    if (rules.length === 0) {
+      continue;
+    }
+    const source = asString(membership.sourceTokenId) || "source";
+    const slug = asString(membership.auraSlug) || "aura";
+    const key = source + "|" + slug + "|" + asString(membership.label);
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    result.push({
+      id: "aura-rule-" + key.replace(/[^a-z0-9-]+/gi, "-").toLowerCase(),
+      name:
+        asString(membership.label) ||
+        asString(membership.sourceName) ||
+        "Aura",
+      type: "effect",
+      system: { rules: rules },
+    });
+  }
+  return result;
+}
+
+/**
+ * Step 10.2: merge rule-element IWR with player-authored entries.
+ *
+ * Idempotency: every prepared array is rebuilt from the manual entries
+ * (`source !== "rule"`) plus a fresh scan of `rules[]`. A repeated preparation
+ * therefore cannot duplicate immunities, weaknesses or resistances. For
+ * weaknesses/resistances of the same type PF2e keeps the highest value; a
+ * manual entry only survives when it is at least as strong as the rule entry.
+ */
+function mergeRuleIwrList(rawList, ruleEntries, options) {
+  const opts = asObject(options);
+  const valueMode = opts.valueMode === true;
+  const merged = new Map();
+
+  const readType = (entry) => {
+    if (typeof entry === "string") {
+      return entry.trim().toLowerCase();
+    }
+    return asString(entry && entry.type).trim().toLowerCase();
+  };
+
+  for (const entry of asArray(rawList)) {
+    if (!entry || (entry && entry.source === "rule")) {
+      continue;
+    }
+    const type = readType(entry);
+    if (type === "") {
+      continue;
+    }
+    merged.set(type, typeof entry === "string" ? { type } : { ...entry, type });
+  }
+
+  for (const entry of asArray(ruleEntries)) {
+    const type = readType(entry);
+    if (type === "") {
+      continue;
+    }
+    const existing = merged.get(type);
+    if (!existing) {
+      merged.set(type, { ...entry, type });
+      continue;
+    }
+    if (!valueMode) {
+      // Immunity has no numeric value; the manual entry stays authoritative.
+      continue;
+    }
+    const existingValue = asNumber(existing.value, 0);
+    const ruleValue = asNumber(entry.value, 0);
+    if (ruleValue > existingValue) {
+      merged.set(type, { ...entry, type });
+    }
+  }
+
+  return Array.from(merged.values());
+}
+
+/**
+ * Step 10.2: apply Resistance / Weakness / Immunity rules to `attributes`,
+ * which are exactly the fields consumed by `Rules.DamageApplication` (7.2).
+ */
+function applyRuleIWR(system, items, predicateFn) {
+  const collected = RuleElementsAdvanced.collectRuleIWR(
+    items,
+    system,
+    predicateFn,
+  );
+  const attributes = asObject(system.attributes);
+  attributes.immunities = mergeRuleIwrList(
+    attributes.immunities,
+    collected.immunities,
+    { valueMode: false },
+  );
+  attributes.weaknesses = mergeRuleIwrList(
+    attributes.weaknesses,
+    collected.weaknesses,
+    { valueMode: true },
+  );
+  attributes.resistances = mergeRuleIwrList(
+    attributes.resistances,
+    collected.resistances,
+    { valueMode: true },
+  );
+  system.attributes = attributes;
+  return collected;
+}
+
+/**
+ * Step 10.2: fold `Sense` rules into `system.perception.senses`, the field read
+ * by `Rules.TokenVision.extractActorSenses` (8.1) and the Character tab.
+ * Rule-derived entries are tagged `source: "rule"` and rebuilt on every
+ * preparation so a removed Darkvision feat cannot leave a stale sense behind.
+ */
+function applyRuleSenses(system, items, predicateFn) {
+  const collected = RuleElementsAdvanced.collectRuleSenses(
+    items,
+    system,
+    predicateFn,
+  );
+  const perception = asObject(system.perception);
+  const merged = new Map();
+
+  for (const entry of asArray(perception.senses)) {
+    if (!entry || entry.source === "rule") {
+      continue;
+    }
+    const type =
+      typeof entry === "string"
+        ? entry.trim().toLowerCase()
+        : asString(entry.type || entry.slug).trim().toLowerCase();
+    if (type === "") {
+      continue;
+    }
+    merged.set(type, typeof entry === "string" ? { type } : { ...entry, type });
+  }
+
+  for (const entry of collected) {
+    const type = asString(entry.type).trim().toLowerCase();
+    if (type === "" || merged.has(type)) {
+      continue;
+    }
+    merged.set(type, { ...entry, type });
+  }
+
+  perception.senses = Array.from(merged.values());
+  system.perception = perception;
+  return collected;
+}
+
+/**
+ * Step 10.2: derive effective speeds from `BaseSpeed` and speed `FlatModifier`
+ * rules. `system.speeds` stays the player-authored baseline; the canonical
+ * effective values live in `system.derived.speeds` and are rebuilt on every
+ * preparation (idempotent, no accumulation).
+ */
+function applyRuleSpeeds(system, items, predicateFn) {
+  const collected = RuleElementsAdvanced.collectRuleSpeeds(
+    items,
+    system,
+    predicateFn,
+  );
+  const speeds = {};
+  for (const key of SPEED_KEYS) {
+    const manual = Math.max(
+      0,
+      asNumber(system.speeds && system.speeds[key] && system.speeds[key].value,
+        key === "land" ? 25 : 0),
+    );
+    const base = Math.max(0, asNumber(collected.baseSpeeds[key], 0));
+    const baseline = Math.max(manual, base);
+    const value =
+      key === "land"
+        ? Math.max(0, baseline + asNumber(collected.landSpeedDelta, 0))
+        : baseline;
+    speeds[key] = {
+      value,
+      base: baseline,
+      delta: key === "land" ? asNumber(collected.landSpeedDelta, 0) : 0,
+    };
+  }
+  return {
+    speeds,
+    landSpeedDelta: asNumber(collected.landSpeedDelta, 0),
+    speedMods: collected.speedMods,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Phase 11.5: BattleForm overrides
+// ---------------------------------------------------------------------------
+
+/**
+ * Materialise the slug identifiers of the actor's active effects so the
+ * `self:effect:<slug>` predicate can resolve them. Reads both the
+ * manually-managed `system.effects` list and `actor.items` of type `effect`
+ * (the source of dropped BattleForm / spell effects).
+ */
+function collectEffectSlugs(system, items) {
+  const slugs = new Set();
+  const add = (entry) => {
+    if (!entry || typeof entry !== "object") {
+      return;
+    }
+    for (const key of ["slug", "value", "name", "id"]) {
+      const raw = entry[key];
+      if (typeof raw === "string" && raw.trim() !== "") {
+        slugs.add(raw.trim().toLowerCase());
+      }
+    }
+    if (typeof entry.name === "string" && entry.name.trim() !== "") {
+      slugs.add(slugify(entry.name));
+    }
+  };
+  for (const effect of asArray(system.effects)) {
+    add(effect);
+  }
+  for (const item of asArray(items)) {
+    if (item && item.type === "effect") {
+      add(item);
+    }
+  }
+  return [...slugs];
+}
+
+/**
+ * Normalise BattleForm `overrides.speeds` into the `{ land: { value } }` shape
+ * used by `system.derived.speeds`. Both flat maps (`{ land: 30 }`) and
+ * Foundry-style nodes (`{ land: { value: 30 } }`) are accepted.
+ */
+function normalizeBattleFormSpeeds(raw) {
+  const source = asObject(raw);
+  const speeds = {};
+  for (const key of SPEED_KEYS) {
+    const node = source[key];
+    if (node === undefined || node === null) {
+      continue;
+    }
+    const value =
+      node !== null && typeof node === "object" ? asNumber(node.value, 0) : asNumber(node, 0);
+    speeds[key] = { value: Math.max(0, Math.trunc(value)) };
+  }
+  return speeds;
+}
+
+/**
+ * Convert BattleForm `overrides.strikes` (an object map or array) into the same
+ * entry shape produced by `RuleElementsExt.collectRuleStrikes`, so the shared
+ * `ruleStrike()` builder can turn them into fully derived strikes.
+ */
+function battleFormStrikeEntries(battleForm) {
+  const raw = battleForm && battleForm.strikes;
+  const entries = [];
+  const push = (fallbackName, node) => {
+    if (!node || typeof node !== "object") {
+      return;
+    }
+    const label = asString(node.label) || asString(node.name) || fallbackName || "Battle Form Strike";
+    const damage = asObject(node.damage);
+    const dice = Math.max(1, Math.trunc(asNumber(damage.dice, 1)));
+    const die = String(damage.die || "d4").toLowerCase();
+    const damageType = String(damage.damageType || "bludgeoning").toLowerCase();
+    const traits = (Array.isArray(node.traits) ? node.traits : []).map((trait) =>
+      String(trait).trim().toLowerCase(),
+    );
+    const category = String(node.category || "unarmed").toLowerCase();
+    const range =
+      node.range && asObject(node.range).increment
+        ? Number(asObject(node.range).increment)
+        : null;
+    entries.push({
+      id: "battle-form-strike-" + slugify(label),
+      name: label,
+      slug: slugify(label),
+      category,
+      group: node.group ? String(node.group).toLowerCase() : "brawling",
+      dice,
+      die,
+      damageType,
+      traits,
+      range,
+      isRanged: Boolean(range) || traits.some((trait) => trait.startsWith("range-")),
+      isFinesse: traits.includes("finesse"),
+      isAgile: traits.includes("agile"),
+      sourceItemId: battleForm.sourceItemId || null,
+    });
+  };
+  if (Array.isArray(raw)) {
+    raw.forEach((node, index) => push("strike-" + (index + 1), node));
+  } else if (raw && typeof raw === "object") {
+    for (const [key, node] of Object.entries(raw)) {
+      push(key, node);
+    }
+  }
+  return entries;
+}
+
+/**
+ * Apply the active BattleForm's overrides without mutating the actor's
+ * authored baseline: AC, effective speeds and the strike list are replaced on
+ * the *prepared* system only, so removing the effect restores the original
+ * derived values on the next preparation.
+ */
+function applyBattleForm(system, battleForm) {
+  if (!battleForm) {
+    return system;
+  }
+  if (battleForm.ac !== null && battleForm.ac !== undefined) {
+    system.attributes.ac = {
+      ...system.attributes.ac,
+      value: Math.trunc(asNumber(battleForm.ac, 0)),
+    };
+    if (system.derived && system.derived.armorClass) {
+      system.derived.armorClass = {
+        ...system.derived.armorClass,
+        value: Math.trunc(asNumber(battleForm.ac, 0)),
+      };
+    }
+  }
+  if (battleForm.speeds) {
+    system.derived.speeds = normalizeBattleFormSpeeds(battleForm.speeds);
+  }
+  const entries = battleFormStrikeEntries(battleForm);
+  if (entries.length > 0) {
+    system.strikes = entries.map((entry) => ({
+      ...ruleStrike(entry, system),
+      source: "battle-form",
+    }));
+  }
+  system.battleForm = {
+    label: battleForm.label,
+    sourceItemId: battleForm.sourceItemId,
+  };
+  return system;
+}
+
+/**
  * Recompute every derived statistic from pure modifiers and proficiencies.
  * Idempotent: generated weapon strikes are stripped and rebuilt.
+ *
+ * `options.activeAuras` (Step 7.4) is an optional list of aura memberships
+ * produced by `Rules.SurfacesAndAuras.evaluateSceneAuras`. Each membership's
+ * `rules` array is materialised as a synthetic effect item so the centralised
+ * FlatModifier collector applies it exactly once and the normal typed-stacking
+ * rules (status/circumstance/item/untyped) decide which bonus wins.
  */
-function prepareActorSystem(rawSystem, rawItems) {
+function prepareActorSystem(rawSystem, rawItems, options) {
+  const opts = options !== null && typeof options === "object" ? options : {};
   const system = normalizeCharacterSystem(rawSystem);
+  // Phase 9.1: Dying / Wounded / Doomed are a single source of truth. The
+  // canonical numeric mirrors in `attributes` are re-derived from the
+  // condition list (with legacy attribute payloads as a fallback) before any
+  // other derived statistic is computed.
+  synchronizeDyingConditions(system);
   // Step 5.7: an ancestry/heritage selection contributes its tags and the
   // ancestry's size (e.g. a gnome is Small) to the live trait block.
   applySourceTraits(system);
@@ -3524,6 +4599,22 @@ function prepareActorSystem(rawSystem, rawItems) {
   );
   // A feat whose slot was closed by a level change is detached automatically.
   items = pruneOrphanSlotFeats(system, items);
+  // Step 7.4: aura-provided FlatModifiers join the item pipeline as synthetic
+  // effect documents. They are never persisted back to the actor.
+  const auraItems = normalizeActorItems(auraRuleItems(opts.activeAuras));
+  if (auraItems.length > 0) {
+    items = items.concat(auraItems);
+  }
+  // Phase 9.3: ChoiceSet selections from actor flags and per-item flags become
+  // active RollOptions before any predicate is evaluated.
+  system.ruleChoiceOptions = [...RuleElementsExt.collectChoiceRollOptions({
+    system,
+    items,
+  })];
+  // Phase 11.5: effect slugs (system.effects + dropped `effect` items) are
+  // materialised once so `self:effect:<slug>` predicates resolve during
+  // modifier/IWR/rank collection without rescanning the raw items.
+  system.effectSlugs = collectEffectSlugs(system, items);
   const inventoryItems = hasActorItems
     ? physicalActorItems(rawItems)
     : asArray(system.inventory.items).map(normalizePhysicalItem);
@@ -3547,6 +4638,19 @@ function prepareActorSystem(rawSystem, rawItems) {
   // satisfied by an active (enabled) RollOption. They are collected before AC,
   // saves, perception, skills and strikes are derived.
   system.ruleModifiers = collectRuleModifiers(system, items);
+  // Phase 11.3: `FlatModifier` with the `hp` selector (Toughness) is a bonus to
+  // the actor's own maximum HP. It is re-derived from the modifier map on every
+  // preparation, so repeated `prepareActorData()` calls cannot stack it.
+  const hpRuleBonus = ruleModifierTotal(system, "hp");
+
+  // Step 10.2: Resistance / Weakness / Immunity, Sense and speed Rule
+  // Elements are re-derived from `rules[]` on every preparation. The shared
+  // predicate evaluator keeps `class:<slug>` / ChoiceSet gating intact.
+  const rulePredicateFn = (predicate, sourceItem) =>
+    rulePredicatesPass(predicate, system, sourceItem);
+  applyRuleIWR(system, items, rulePredicateFn);
+  applyRuleSenses(system, items, rulePredicateFn);
+  const ruleSpeeds = applyRuleSpeeds(system, items, rulePredicateFn);
 
   // Step 5.6: a held shield feeds the sidebar's shield HP block and, while
   // raised, contributes its AC bonus (as a circumstance bonus).
@@ -3587,12 +4691,12 @@ function prepareActorSystem(rawSystem, rawItems) {
     };
   }
 
-  const hpBreakdown = maxHpBreakdown(system, items);
+  const hpBreakdown = maxHpBreakdown(system, items, hpRuleBonus);
   if (hpBreakdown) {
     system.attributes.hp.max = hpBreakdown.max;
   }
 
-  system.strikes = prepareStrikes(system);
+  system.strikes = prepareStrikes(system, items);
   applyRuleModifiersToStrikes(system);
 
   const ac = armorClassBreakdown(system, items);
@@ -3709,12 +4813,18 @@ function prepareActorSystem(rawSystem, rawItems) {
     // ancestry/class pipeline is incomplete the authored maximum is kept.
     hp: {
       ...preparedHp,
+      ruleBonus: hpRuleBonus,
       max: resolvedMax,
       value: asNumber(attributesHp.value, resolvedMax),
       temp: asNumber(attributesHp.temp, 0),
     },
     spellcasting,
     spellsByEntry,
+    // Step 10.2: effective speeds (manual OR BaseSpeed, then typed speed
+    // FlatModifiers). `system.speeds` remains the authored baseline.
+    speeds: ruleSpeeds.speeds,
+    speedModifiers: ruleSpeeds.speedMods,
+    landSpeedDelta: ruleSpeeds.landSpeedDelta,
     inventory: {
       bulk: encumbrance.bulk,
       limit: encumbrance.limit,
@@ -3723,6 +4833,11 @@ function prepareActorSystem(rawSystem, rawItems) {
     },
   };
 
+  // Phase 11.5: an active BattleForm temporarily replaces AC, speeds and
+  // strikes on the prepared system without touching the authored baseline.
+  const battleForm = AdvancedMechanics.extractBattleForm({ items }, rulePredicateFn);
+  applyBattleForm(system, battleForm);
+
   return system;
 }
 
@@ -3730,9 +4845,22 @@ function prepareActorSystem(rawSystem, rawItems) {
  * Single entry point used by the sheet. Returns an actor-shaped object whose
  * `system` contains all automatic values and whose `items` contain prepared
  * spellcasting statistics; the persisted actor is never mutated.
+ *
+ * Step 7.4: `options.activeAuras` carries the live aura memberships for this
+ * token (from `Rules.SurfacesAndAuras.evaluateSceneAuras`). When omitted, an
+ * actor-level `system.activeAuras` / `auras` snapshot is honoured so server
+ * callers can pre-bake the same memberships.
  */
-function prepareActorData(actor) {
+function prepareActorData(actor, options) {
   const source = actor !== null && typeof actor === "object" ? actor : {};
+  const opts = options !== null && typeof options === "object" ? options : {};
+  const activeAuras = Array.isArray(opts.activeAuras)
+    ? opts.activeAuras
+    : Array.isArray(source.system?.activeAuras)
+      ? source.system.activeAuras
+      : Array.isArray(source.auras)
+        ? source.auras
+        : [];
   // Migrate Step 4.8.1 `system.inventory.items` rows into the Foundry-style
   // `actor.items` collection. Non-physical documents (feats, spells, classes,
   // spellcasting entries) are kept untouched.
@@ -3740,7 +4868,9 @@ function prepareActorData(actor) {
     source.items,
     source.system?.inventory?.items,
   );
-  const system = prepareActorSystem(source.system, mergedItems);
+  const system = prepareActorSystem(source.system, mergedItems, {
+    activeAuras: activeAuras,
+  });
   const items = prepareActorItems(mergedItems, system);
   return {
     ...source,
@@ -3789,6 +4919,11 @@ module.exports = {
   normalizeModifierType,
   evaluateRuleExpression,
   applySourceTraits,
+  DEATH_CONDITION_SLUGS,
+  conditionSlugOf,
+  conditionStageOf,
+  readDyingState,
+  synchronizeDyingConditions,
   createDefaultCharacterSystem,
   normalizeCharacterSystem,
   normalizeActorItems,

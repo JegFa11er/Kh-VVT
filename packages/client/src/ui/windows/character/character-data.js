@@ -57,7 +57,104 @@ import {
   computeFeatSlots,
   applyClassDocument,
   applyClassToActor,
+  rulePredicatesPass,
 } from "@pf2e/core/src/actor/prepare-data.js";
+import RuleElementsExt from "@pf2e/core/src/Core/Rules/rule-elements-ext.js";
+import RuleElementsAdvanced from "@pf2e/core/src/Core/Rules/rule-elements-advanced.js";
+import EndOfTurnAndRolls from "@pf2e/core/src/Core/Rules/end-of-turn-and-rolls.js";
+
+const { collectRollTwiceMode } = EndOfTurnAndRolls;
+
+/**
+ * Phase 11.4: prefix for a sheet d20 roll. `RollTwice` rules on the actor
+ * select Fortune (`2d20kh`) or Misfortune (`2d20kl`); the core resolver has
+ * already cancelled simultaneous Fortune + Misfortune to a normal d20.
+ */
+export function rollD20Prefix(actor, selector) {
+  const mode = collectRollTwiceMode(actor, selector);
+  if (mode === "higher") {
+    return "/r 2d20kh";
+  }
+  if (mode === "lower") {
+    return "/r 2d20kl";
+  }
+  return "/r 1d20";
+}
+
+export const extractChoiceSets = RuleElementsExt.extractChoiceSets;
+export const collectChoiceRollOptions = RuleElementsExt.collectChoiceRollOptions;
+export const extractGrantItems = RuleElementsAdvanced.extractGrantItems;
+
+/**
+ * Step 10.2: remove a parent item and every document it granted. `GrantItem`
+ * children carry `flags.pf2e.grantedBy`; deleting the feat/class drops them in
+ * the same commit so the sheet can never keep an orphaned grant.
+ */
+export function cascadeRemoveGrantedItems(items, parentId) {
+  const id = String(parentId || "");
+  if (id === "") {
+    return Array.isArray(items) ? items.slice() : [];
+  }
+  return (Array.isArray(items) ? items : []).filter((item) => {
+    if (!item || typeof item !== "object") {
+      return false;
+    }
+    if (item.id === id) {
+      return false;
+    }
+    return String(item?.flags?.pf2e?.grantedBy || "") !== id;
+  });
+}
+
+/**
+ * Step 10.2: turn a compendium document referenced by a `GrantItem` rule into
+ * a persisted actor item with the provenance flags required by the lifecycle
+ * cascade above.
+ */
+export function createGrantedActorItem(document, grant, parentId, existingItems) {
+  const doc = document !== null && typeof document === "object" ? document : {};
+  const type = String(doc.type || "feat");
+  const rootId =
+    String(doc.id || doc.slug || doc.name || "granted")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "granted";
+  const used = new Set(
+    (Array.isArray(existingItems) ? existingItems : [])
+      .map((item) => item && item.id)
+      .filter((id) => typeof id === "string"),
+  );
+  let id = rootId;
+  let suffix = 2;
+  while (used.has(id)) {
+    id = rootId + "-" + suffix;
+    suffix += 1;
+  }
+
+  let item;
+  if (isPhysicalItemType(type)) {
+    item = createActorItemFromDocument(doc, { id, carried: "stowed" });
+  } else if (type === "spell") {
+    item = createActorSpellFromDocument(doc, { id, entryId: "" });
+  } else {
+    item = createActorFeatFromDocument(doc, { id, category: "bonus" });
+  }
+  item = { ...item, type };
+  const uuid = String(grant?.uuid || doc.uuid || "").trim();
+  return {
+    ...item,
+    flags: {
+      ...(item.flags && typeof item.flags === "object" ? item.flags : {}),
+      pf2e: {
+        ...(item.flags?.pf2e && typeof item.flags.pf2e === "object"
+          ? item.flags.pf2e
+          : {}),
+        grantedBy: String(parentId || ""),
+        ...(uuid ? { sourceUuid: uuid } : {}),
+      },
+    },
+  };
+}
 
 export {
   abilityMod,
@@ -104,15 +201,52 @@ export {
   computeFeatSlots,
   applyClassDocument,
   applyClassToActor,
+  rulePredicatesPass,
 };
 
 export const ABILITIES = [
-  { key: "str", abbr: "СИЛ", label: "Сила" },
-  { key: "dex", abbr: "ЛВК", label: "Ловкость" },
-  { key: "con", abbr: "ТЕЛ", label: "Телосложение" },
-  { key: "int", abbr: "ИНТ", label: "Интеллект" },
-  { key: "wis", abbr: "МДР", label: "Мудрость" },
-  { key: "cha", abbr: "ХАР", label: "Харизма" },
+  {
+    key: "str",
+    abbr: "СИЛ",
+    label: "Сила",
+    labelKey: "PF2E.Platform.Ability.Str",
+    abbrKey: "PF2E.Platform.Ability.StrAbbr",
+  },
+  {
+    key: "dex",
+    abbr: "ЛВК",
+    label: "Ловкость",
+    labelKey: "PF2E.Platform.Ability.Dex",
+    abbrKey: "PF2E.Platform.Ability.DexAbbr",
+  },
+  {
+    key: "con",
+    abbr: "ТЕЛ",
+    label: "Телосложение",
+    labelKey: "PF2E.Platform.Ability.Con",
+    abbrKey: "PF2E.Platform.Ability.ConAbbr",
+  },
+  {
+    key: "int",
+    abbr: "ИНТ",
+    label: "Интеллект",
+    labelKey: "PF2E.Platform.Ability.Int",
+    abbrKey: "PF2E.Platform.Ability.IntAbbr",
+  },
+  {
+    key: "wis",
+    abbr: "МДР",
+    label: "Мудрость",
+    labelKey: "PF2E.Platform.Ability.Wis",
+    abbrKey: "PF2E.Platform.Ability.WisAbbr",
+  },
+  {
+    key: "cha",
+    abbr: "ХАР",
+    label: "Харизма",
+    labelKey: "PF2E.Platform.Ability.Cha",
+    abbrKey: "PF2E.Platform.Ability.ChaAbbr",
+  },
 ];
 
 const ABILITY_KEYS = ABILITIES.map((ability) => ability.key);
@@ -400,9 +534,27 @@ export const ABILITY_BY_KEY = Object.fromEntries(
 );
 
 export const SAVES = [
-  { key: "fortitude", slug: "fortitude", label: "Стойкость", ability: "con" },
-  { key: "reflex", slug: "reflex", label: "Реакция", ability: "dex" },
-  { key: "will", slug: "will", label: "Воля", ability: "wis" },
+  {
+    key: "fortitude",
+    slug: "fortitude",
+    label: "Стойкость",
+    labelKey: "PF2E.Platform.Save.Fortitude",
+    ability: "con",
+  },
+  {
+    key: "reflex",
+    slug: "reflex",
+    label: "Реакция",
+    labelKey: "PF2E.Platform.Save.Reflex",
+    ability: "dex",
+  },
+  {
+    key: "will",
+    slug: "will",
+    label: "Воля",
+    labelKey: "PF2E.Platform.Save.Will",
+    ability: "wis",
+  },
 ];
 
 export const SAVE_BY_KEY = Object.fromEntries(
@@ -434,11 +586,46 @@ export const SKILL_BY_KEY = Object.fromEntries(
 
 /** Proficiency ranks, matching Foundry's `PF2E.ProficiencyLevel{0..4}`. */
 export const RANKS = [
-  { value: 0, short: "U", label: "Не владеет", title: "Нет владения" },
-  { value: 1, short: "T", label: "Обучен", title: "Обучен (+2)" },
-  { value: 2, short: "E", label: "Эксперт", title: "Эксперт (+4)" },
-  { value: 3, short: "M", label: "Мастер", title: "Мастер (+6)" },
-  { value: 4, short: "L", label: "Легенда", title: "Легенда (+8)" },
+  {
+    value: 0,
+    short: "U",
+    label: "Не владеет",
+    labelKey: "PF2E.Platform.Rank.Untrained",
+    title: "Нет владения",
+    titleKey: "PF2E.Platform.Rank.UntrainedTitle",
+  },
+  {
+    value: 1,
+    short: "T",
+    label: "Обучен",
+    labelKey: "PF2E.Platform.Rank.Trained",
+    title: "Обучен (+2)",
+    titleKey: "PF2E.Platform.Rank.TrainedTitle",
+  },
+  {
+    value: 2,
+    short: "E",
+    label: "Эксперт",
+    labelKey: "PF2E.Platform.Rank.Expert",
+    title: "Эксперт (+4)",
+    titleKey: "PF2E.Platform.Rank.ExpertTitle",
+  },
+  {
+    value: 3,
+    short: "M",
+    label: "Мастер",
+    labelKey: "PF2E.Platform.Rank.Master",
+    title: "Мастер (+6)",
+    titleKey: "PF2E.Platform.Rank.MasterTitle",
+  },
+  {
+    value: 4,
+    short: "L",
+    label: "Легенда",
+    labelKey: "PF2E.Platform.Rank.Legendary",
+    title: "Легенда (+8)",
+    titleKey: "PF2E.Platform.Rank.LegendaryTitle",
+  },
 ];
 
 export const RANK_BY_VALUE = Object.fromEntries(
@@ -446,64 +633,110 @@ export const RANK_BY_VALUE = Object.fromEntries(
 );
 
 export const SIZES = [
-  { value: "tiny", label: "Крошечный" },
-  { value: "sm", label: "Маленький" },
-  { value: "med", label: "Средний" },
-  { value: "lg", label: "Большой" },
-  { value: "huge", label: "Огромный" },
-  { value: "grg", label: "Громадный" },
+  { value: "tiny", label: "Крошечный", labelKey: "PF2E.Platform.Sheet.SizeTiny" },
+  { value: "sm", label: "Маленький", labelKey: "PF2E.Platform.Sheet.SizeSmall" },
+  { value: "med", label: "Средний", labelKey: "PF2E.Platform.Sheet.SizeMedium" },
+  { value: "lg", label: "Большой", labelKey: "PF2E.Platform.Sheet.SizeLarge" },
+  { value: "huge", label: "Огромный", labelKey: "PF2E.Platform.Sheet.SizeHuge" },
+  {
+    value: "grg",
+    label: "Громадный",
+    labelKey: "PF2E.Platform.Sheet.SizeGargantuan",
+  },
 ];
 
 export const SPEED_TYPES = [
-  { key: "land", label: "Скорость" },
-  { key: "burrow", label: "Копание" },
-  { key: "climb", label: "Лазание" },
-  { key: "fly", label: "Полёт" },
-  { key: "swim", label: "Плавание" },
+  { key: "land", label: "Скорость", labelKey: "PF2E.Platform.Sheet.SpeedLand" },
+  { key: "burrow", label: "Копание", labelKey: "PF2E.Platform.Sheet.SpeedBurrow" },
+  { key: "climb", label: "Лазание", labelKey: "PF2E.Platform.Sheet.SpeedClimb" },
+  { key: "fly", label: "Полёт", labelKey: "PF2E.Platform.Sheet.SpeedFly" },
+  { key: "swim", label: "Плавание", labelKey: "PF2E.Platform.Sheet.SpeedSwim" },
 ];
 
 export const ACTION_COSTS = [
-  { value: "1", label: "1 действие" },
-  { value: "2", label: "2 действия" },
-  { value: "3", label: "3 действия" },
-  { value: "reaction", label: "Реакция" },
-  { value: "free", label: "Свободное" },
+  { value: "1", label: "1 действие", labelKey: "PF2E.Platform.Sheet.ActionCost1" },
+  { value: "2", label: "2 действия", labelKey: "PF2E.Platform.Sheet.ActionCost2" },
+  { value: "3", label: "3 действия", labelKey: "PF2E.Platform.Sheet.ActionCost3" },
+  {
+    value: "reaction",
+    label: "Реакция",
+    labelKey: "PF2E.Platform.Sheet.ActionCostReaction",
+  },
+  {
+    value: "free",
+    label: "Свободное",
+    labelKey: "PF2E.Platform.Sheet.ActionCostFree",
+  },
 ];
 
 export const SPELL_RANKS = [
-  { value: "cantrip", label: "Чары" },
-  { value: "1", label: "1-й круг" },
-  { value: "2", label: "2-й круг" },
-  { value: "3", label: "3-й круг" },
-  { value: "4", label: "4-й круг" },
-  { value: "5", label: "5-й круг" },
-  { value: "6", label: "6-й круг" },
-  { value: "7", label: "7-й круг" },
-  { value: "8", label: "8-й круг" },
-  { value: "9", label: "9-й круг" },
-  { value: "10", label: "10-й круг" },
+  {
+    value: "cantrip",
+    label: "Чары",
+    labelKey: "PF2E.Platform.Sheet.SpellRankCantrip",
+  },
+  ...Array.from({ length: 10 }, function (_, index) {
+    const rank = index + 1;
+    return {
+      value: String(rank),
+      label: rank + "-й круг",
+      labelKey: "PF2E.Platform.Sheet.SpellRank" + rank,
+    };
+  }),
 ];
 
 export const FEAT_SECTIONS = [
-  { id: "ancestry", label: "Родословная" },
-  { id: "heritage", label: "Наследие" },
-  { id: "class", label: "Класс" },
-  { id: "skill", label: "Навык" },
-  { id: "general", label: "Общие" },
-  { id: "bonus", label: "Бонусные" },
+  {
+    id: "ancestry",
+    label: "Родословная",
+    labelKey: "PF2E.Platform.Sheet.FeatSectionAncestry",
+  },
+  {
+    id: "heritage",
+    label: "Наследие",
+    labelKey: "PF2E.Platform.Sheet.FeatSectionHeritage",
+  },
+  { id: "class", label: "Класс", labelKey: "PF2E.Platform.Sheet.FeatSectionClass" },
+  { id: "skill", label: "Навык", labelKey: "PF2E.Platform.Sheet.FeatSectionSkill" },
+  {
+    id: "general",
+    label: "Общие",
+    labelKey: "PF2E.Platform.Sheet.FeatSectionGeneral",
+  },
+  {
+    id: "bonus",
+    label: "Бонусные",
+    labelKey: "PF2E.Platform.Sheet.FeatSectionBonus",
+  },
 ];
 
 export const TRADITIONS = [
-  { value: "arcane", label: "Аркана" },
-  { value: "divine", label: "Божественная" },
-  { value: "occult", label: "Оккультная" },
-  { value: "primal", label: "Природная" },
+  { value: "arcane", label: "Аркана", labelKey: "PF2E.Platform.Sheet.TraditionArcane" },
+  {
+    value: "divine",
+    label: "Божественная",
+    labelKey: "PF2E.Platform.Sheet.TraditionDivine",
+  },
+  {
+    value: "occult",
+    label: "Оккультная",
+    labelKey: "PF2E.Platform.Sheet.TraditionOccult",
+  },
+  {
+    value: "primal",
+    label: "Природная",
+    labelKey: "PF2E.Platform.Sheet.TraditionPrimal",
+  },
 ];
 
 export const CARRIED_STATUSES = [
-  { value: "held", label: "В руках" },
-  { value: "worn", label: "Надето" },
-  { value: "stowed", label: "В рюкзаке" },
+  { value: "held", label: "В руках", labelKey: "PF2E.Platform.Sheet.CarriedHeld" },
+  { value: "worn", label: "Надето", labelKey: "PF2E.Platform.Sheet.CarriedWorn" },
+  {
+    value: "stowed",
+    label: "В рюкзаке",
+    labelKey: "PF2E.Platform.Sheet.CarriedStowed",
+  },
 ];
 
 /**
@@ -512,15 +745,34 @@ export const CARRIED_STATUSES = [
  * physical category instead of getting their own section.
  */
 export const ITEM_GROUPS = [
-  { id: "weapons", label: "Оружие", icon: "⚔️", types: ["weapon"] },
-  { id: "armor", label: "Броня", icon: "🛡️", types: ["armor", "shield"] },
+  {
+    id: "weapons",
+    label: "Оружие",
+    labelKey: "PF2E.Platform.Sheet.ItemGroupWeapons",
+    icon: "⚔️",
+    types: ["weapon"],
+  },
+  {
+    id: "armor",
+    label: "Броня",
+    labelKey: "PF2E.Platform.Sheet.ItemGroupArmor",
+    icon: "🛡️",
+    types: ["armor", "shield"],
+  },
   {
     id: "equipment",
     label: "Снаряжение",
+    labelKey: "PF2E.Platform.Sheet.ItemGroupEquipment",
     icon: "🎒",
     types: ["equipment", "backpack", "kit", "treasure"],
   },
-  { id: "consumables", label: "Расходники", icon: "🧪", types: ["consumable", "ammo"] },
+  {
+    id: "consumables",
+    label: "Расходники",
+    labelKey: "PF2E.Platform.Sheet.ItemGroupConsumables",
+    icon: "🧪",
+    types: ["consumable", "ammo"],
+  },
 ];
 
 export function itemGroupId(type) {
@@ -535,15 +787,39 @@ export function itemCanHoldHands(type) {
 }
 
 export const SPELLCASTING_TYPES = [
-  { value: "prepared", label: "Подготовленные" },
-  { value: "spontaneous", label: "Спонтанные" },
-  { value: "innate", label: "Врождённые" },
-  { value: "focus", label: "Фокусировка" },
+  {
+    value: "prepared",
+    label: "Подготовленные",
+    labelKey: "PF2E.Platform.Sheet.SpellcastingTypePrepared",
+  },
+  {
+    value: "spontaneous",
+    label: "Спонтанные",
+    labelKey: "PF2E.Platform.Sheet.SpellcastingTypeSpontaneous",
+  },
+  {
+    value: "innate",
+    label: "Врождённые",
+    labelKey: "PF2E.Platform.Sheet.SpellcastingTypeInnate",
+  },
+  {
+    value: "focus",
+    label: "Фокусировка",
+    labelKey: "PF2E.Platform.Sheet.SpellcastingTypeFocus",
+  },
 ];
 
 export const SPELLCASTING_MODES = [
-  { value: "attack", label: "Модификатор атаки заклинаний" },
-  { value: "classDC", label: "DC Класса" },
+  {
+    value: "attack",
+    label: "Модификатор атаки заклинаний",
+    labelKey: "PF2E.Platform.Sheet.SpellcastingModeAttack",
+  },
+  {
+    value: "classDC",
+    label: "DC Класса",
+    labelKey: "PF2E.Platform.Sheet.SpellcastingModeClassDC",
+  },
 ];
 
 /**
@@ -555,6 +831,49 @@ export const SPELLCASTING_MODES = [
  * Focus sets have no spell ranks and no slot counts: every spell lives in one
  * flat list and ranked casts spend the shared Focus pool instead.
  */
+const SPELLCASTING_TYPE_NAMES_EN = {
+  prepared: "Prepared",
+  spontaneous: "Spontaneous",
+  innate: "Innate",
+  focus: "Focus",
+};
+
+const SPELLCASTING_TRADITION_NAMES_EN = {
+  arcane: "Arcane",
+  divine: "Divine",
+  occult: "Occult",
+  primal: "Primal",
+};
+
+/**
+ * Step 6.11: auto-generated spellcasting-set names are persisted in the
+ * language active when the set was created. Translate the generated
+ * "<type> · <tradition>" pattern for display without touching custom names.
+ */
+export function spellcastingEntryDisplayName(entry, language) {
+  const name = entry && typeof entry === "object" ? entry.name : entry;
+  const text = String(name || "");
+  if (language !== "en") {
+    return text;
+  }
+  const parts = text.split(" · ");
+  if (parts.length !== 2) {
+    return text;
+  }
+  const type = SPELLCASTING_TYPES.find((option) => option.label === parts[0]);
+  const tradition = SPELLCASTING_TRADITIONS.find(
+    (option) => option.label === parts[1],
+  );
+  if (!type || !tradition) {
+    return text;
+  }
+  return (
+    (SPELLCASTING_TYPE_NAMES_EN[type.value] || type.label) +
+    " · " +
+    (SPELLCASTING_TRADITION_NAMES_EN[tradition.value] || tradition.label)
+  );
+}
+
 export function isFocusSpellcastingEntry(entry) {
   const system = entry && typeof entry === "object" ? entry.system || {} : {};
   return ["prepared", "type", "mode"].some(
@@ -571,10 +890,26 @@ export function focusSpellPointCost(rank) {
 }
 
 export const SPELLCASTING_TRADITIONS = [
-  { value: "arcane", label: "Арканный" },
-  { value: "divine", label: "Сакральный" },
-  { value: "occult", label: "Оккультный" },
-  { value: "primal", label: "Природный" },
+  {
+    value: "arcane",
+    label: "Арканный",
+    labelKey: "PF2E.Platform.Sheet.TraditionArcane",
+  },
+  {
+    value: "divine",
+    label: "Сакральный",
+    labelKey: "PF2E.Platform.Sheet.TraditionDivine",
+  },
+  {
+    value: "occult",
+    label: "Оккультный",
+    labelKey: "PF2E.Platform.Sheet.TraditionOccult",
+  },
+  {
+    value: "primal",
+    label: "Природный",
+    labelKey: "PF2E.Platform.Sheet.TraditionPrimal",
+  },
 ];
 
 // ---------------------------------------------------------------------------
@@ -625,6 +960,7 @@ const IWR_LABELS = {
   custom: "Другое",
   "damage-from-spells": "Урон от заклинаний",
   dazzled: "Ослеплённый",
+  dead: "Мёртв",
   deafened: "Оглохший",
   "death-effects": "Эффекты смерти",
   detection: "Обнаружение",
@@ -714,6 +1050,144 @@ const IWR_LABELS = {
   "weapons-shedding-bright-light": "Оружие, излучающее свет",
   wood: "Дерево",
   wounded: "Ранен",
+};
+
+/**
+ * Step 6.11: English labels for every IWR/damage/trait key used by the sheet.
+ * Display code resolves through `iwrLabel(type, language)` so the IWR editor,
+ * strike rows and inventory stay in the selected interface language.
+ */
+const IWR_LABELS_EN = {
+  abysium: "Abysium",
+  adamantine: "Adamantine",
+  "cold-iron": "Cold Iron",
+  dawnsilver: "Dawnsilver",
+  djezet: "Djezet",
+  duskwood: "Duskwood",
+  inubrix: "Inubrix",
+  noqual: "Noqual",
+  orichalcum: "Orichalcum",
+  peachwood: "Peachwood",
+  siccatite: "Siccatite",
+  silver: "Silver",
+  holy: "Holy",
+  unholy: "Unholy",
+  arcane: "Arcane",
+  divine: "Divine",
+  occult: "Occult",
+  primal: "Primal",
+  acid: "Acid",
+  aging: "Aging",
+  air: "Air",
+  alchemical: "Alchemical",
+  "all-damage": "All Damage",
+  "area-damage": "Area Damage",
+  "arrow-vulnerability": "Arrow Vulnerability",
+  auditory: "Auditory",
+  "axe-vulnerability": "Axe Vulnerability",
+  axes: "Axes",
+  bleed: "Bleed",
+  blinded: "Blinded",
+  bludgeoning: "Bludgeoning",
+  clumsy: "Clumsy",
+  cold: "Cold",
+  confused: "Confused",
+  controlled: "Controlled",
+  "critical-hits": "Critical Hits",
+  curse: "Curse",
+  custom: "Custom",
+  "damage-from-spells": "Damage from Spells",
+  dazzled: "Dazzled",
+  dead: "Dead",
+  deafened: "Deafened",
+  "death-effects": "Death Effects",
+  detection: "Detection",
+  disease: "Disease",
+  doomed: "Doomed",
+  drained: "Drained",
+  earth: "Earth",
+  electricity: "Electricity",
+  emotion: "Emotion",
+  energy: "Energy",
+  enfeebled: "Enfeebled",
+  fascinated: "Fascinated",
+  fatigued: "Fatigued",
+  "fear-effects": "Fear Effects",
+  fire: "Fire",
+  fleeing: "Fleeing",
+  force: "Force",
+  "fortune-effects": "Fortune Effects",
+  frightened: "Frightened",
+  "ghost-touch": "Ghost Touch",
+  glass: "Glass",
+  grabbed: "Grabbed",
+  healing: "Healing",
+  illusion: "Illusion",
+  immobilized: "Immobilized",
+  inhaled: "Inhaled",
+  light: "Light",
+  magic: "Magic",
+  magical: "Magical",
+  mental: "Mental",
+  metal: "Metal",
+  "misfortune-effects": "Misfortune Effects",
+  mythic: "Mythic",
+  "non-magical": "Non-Magical",
+  nonlethal: "Nonlethal",
+  "nonlethal-attacks": "Nonlethal Attacks",
+  "object-immunities": "Object Immunities",
+  "off-guard": "Off-Guard",
+  olfactory: "Olfactory",
+  paralyzed: "Paralyzed",
+  "persistent-damage": "Persistent Damage",
+  petrified: "Petrified",
+  physical: "Physical",
+  piercing: "Piercing",
+  plant: "Plant",
+  poison: "Poison",
+  polymorph: "Polymorph",
+  possession: "Possession",
+  precision: "Precision",
+  prediction: "Prediction",
+  "protean-anatomy": "Protean Anatomy",
+  prone: "Prone",
+  radiation: "Radiation",
+  restrained: "Restrained",
+  salt: "Salt",
+  "salt-water": "Salt Water",
+  scrying: "Scrying",
+  sickened: "Sickened",
+  slashing: "Slashing",
+  sleep: "Sleep",
+  slowed: "Slowed",
+  sonic: "Sonic",
+  "spell-deflection": "Spell Deflection",
+  spells: "Spells",
+  spirit: "Spirit",
+  "splash-damage": "Splash Damage",
+  stunned: "Stunned",
+  stupefied: "Stupefied",
+  "swarm-attacks": "Swarm Attacks",
+  "swarm-mind": "Swarm Mind",
+  time: "Time",
+  trip: "Trip",
+  unarmed: "Unarmed",
+  "unarmed-attacks": "Unarmed Attacks",
+  unconscious: "Unconscious",
+  untyped: "Untyped",
+  "vampire-weaknesses": "Vampire Weaknesses",
+  visual: "Visual",
+  vitality: "Vitality",
+  void: "Void",
+  vorpal: "Vorpal",
+  "vorpal-adamantine": "Vorpal Adamantine",
+  "vorpal-fear": "Vorpal Fear",
+  "vulnerable-to-sunlight": "Vulnerable to Sunlight",
+  water: "Water",
+  weapons: "Weapons",
+  "weapons-shedding-bright-light": "Weapons Shedding Bright Light",
+  wood: "Wood",
+  wounded: "Wounded",
 };
 
 function typeEntries(keys) {
@@ -966,8 +1440,54 @@ export const IWR_TYPE_LISTS = {
 
 export const IWR_LABEL_BY_TYPE = IWR_LABELS;
 
-export function iwrLabel(type) {
-  return IWR_LABELS[type] || type;
+export function iwrLabel(type, language) {
+  if (language === "en") {
+    return IWR_LABELS_EN[type] || IWR_LABELS[type] || type;
+  }
+  return IWR_LABELS[type] || IWR_LABELS_EN[type] || type;
+}
+
+/** English condition labels used when the interface language is EN. */
+const CONDITION_LABELS_EN = {
+  blinded: "Blinded",
+  clumsy: "Clumsy",
+  confused: "Confused",
+  controlled: "Controlled",
+  dazzled: "Dazzled",
+  dead: "Dead",
+  deafened: "Deafened",
+  doomed: "Doomed",
+  drained: "Drained",
+  dying: "Dying",
+  encumbered: "Encumbered",
+  enfeebled: "Enfeebled",
+  fascinated: "Fascinated",
+  fatigued: "Fatigued",
+  fleeing: "Fleeing",
+  frightened: "Frightened",
+  grabbed: "Grabbed",
+  immobilized: "Immobilized",
+  "off-guard": "Off-Guard",
+  paralyzed: "Paralyzed",
+  "persistent-damage": "Persistent Damage",
+  petrified: "Petrified",
+  prone: "Prone",
+  quickened: "Quickened",
+  restrained: "Restrained",
+  sickened: "Sickened",
+  slowed: "Slowed",
+  stunned: "Stunned",
+  stupefied: "Stupefied",
+  unconscious: "Unconscious",
+  wounded: "Wounded",
+};
+
+export function conditionLabel(value, language) {
+  const entry = CONDITIONS.find((condition) => condition.value === value);
+  if (language === "en") {
+    return CONDITION_LABELS_EN[value] || entry?.label || value;
+  }
+  return entry?.label || value;
 }
 
 // ---------------------------------------------------------------------------
@@ -1106,6 +1626,129 @@ export const LANGUAGE_OPTIONS = [
   { value: "wildsong", label: "Дикая песнь", rarity: "secret" },
 ];
 
+/** Step 6.11: English names for all 119 PF2e languages. */
+const LANGUAGE_LABELS_EN = {
+  common: "Common",
+  draconic: "Draconic",
+  dwarven: "Dwarven",
+  elven: "Elven",
+  fey: "Fey",
+  gnomish: "Gnomish",
+  goblin: "Goblin",
+  halfling: "Halfling",
+  jotun: "Jotun",
+  orcish: "Orcish",
+  sakvroth: "Sakvroth",
+  taldane: "Taldane",
+  adlet: "Adlet",
+  aklo: "Aklo",
+  alghollthu: "Alghollthu",
+  amurrun: "Amurrun",
+  arboreal: "Arboreal",
+  boggard: "Boggard",
+  calda: "Calda",
+  caligni: "Caligni",
+  chthonian: "Chthonian",
+  cyclops: "Cyclops",
+  daemonic: "Daemonic",
+  diabolic: "Diabolic",
+  ekujae: "Ekujae shape-script",
+  empyrean: "Empyrean",
+  hallit: "Hallit",
+  iruxi: "Iruxi",
+  kelish: "Kelish",
+  kholo: "Kholo",
+  kibwani: "Kibwani",
+  kitsune: "Kitsune",
+  lirgeni: "Lirgeni",
+  muan: "Muan",
+  mwangi: "Mwangi",
+  mzunu: "Mzunu",
+  nagaji: "Nagaji",
+  necril: "Necril",
+  ocotan: "Ocotan",
+  osiriani: "Osiriani",
+  petran: "Petran",
+  protean: "Protean",
+  pyric: "Pyric",
+  requian: "Requian",
+  shadowtongue: "Shadowtongue",
+  shoanti: "Shoanti",
+  skald: "Skald",
+  sphinx: "Sphinx",
+  sussuran: "Sussuran",
+  tang: "Tang",
+  tengu: "Tengu",
+  thalassic: "Thalassic",
+  tien: "Tien",
+  tripkee: "Tripkee",
+  utopian: "Utopian",
+  vanara: "Vanara",
+  varisian: "Varisian",
+  vudrani: "Vudrani",
+  xanmba: "Xanmba",
+  wayang: "Wayang",
+  ysoki: "Ysoki",
+  akitonian: "Akitonian",
+  anadi: "Anadi",
+  "ancient-osiriani": "Ancient Osiriani",
+  androffan: "Androffan",
+  anugobu: "Anugobu",
+  arcadian: "Arcadian",
+  azlanti: "Azlanti",
+  destrachan: "Destrachan",
+  drooni: "Drooni",
+  dziriak: "D'ziriak",
+  "elder-thing": "Elder Thing",
+  erutaki: "Erutaki",
+  formian: "Formian",
+  garundi: "Garundi",
+  girtablilu: "Girtablilu",
+  goloma: "Goloma",
+  grioth: "Grioth",
+  hwan: "Hwan",
+  iblydan: "Iblydosi",
+  ikeshti: "Ikeshti",
+  immolis: "Immolis",
+  jistkan: "Jistkan",
+  jyoti: "Jyoti",
+  kaava: "Kaava",
+  kashrishi: "Kashrishi",
+  kovintal: "Kovintal",
+  lashunta: "Lashunta",
+  mahwek: "Mahwek",
+  migo: "Mi-Go",
+  minaten: "Minatan",
+  minkaian: "Minkaian",
+  munavri: "Munavri",
+  okaiyan: "Okaiyan",
+  orvian: "Orvian",
+  rasu: "Rasu",
+  ratajin: "Ratajin",
+  razatlani: "Razatlani",
+  russian: "Russian",
+  samsaran: "Samsaran",
+  sasquatch: "Sasquatch",
+  senzar: "Senzar",
+  shae: "Shae",
+  shisk: "Shisk",
+  shobhad: "Shobhad",
+  shoony: "Shoony",
+  shory: "Shory",
+  strix: "Strix",
+  surki: "Surki",
+  talican: "Talican",
+  tanuki: "Tanuki",
+  tekritanin: "Tekritanin",
+  thassilonian: "Thassilonian",
+  varki: "Varki",
+  vishkanyan: "Vishkanya",
+  wyrwood: "Wyrwood",
+  yaksha: "Yaksha",
+  yithian: "Yithian",
+  wildsong: "Wildsong",
+};
+
 export const LANGUAGE_LABEL_BY_SLUG = Object.fromEntries(
   LANGUAGE_OPTIONS.map((entry) => [entry.value, entry.label]),
 );
@@ -1186,8 +1829,15 @@ export function normalizeLanguageValue(value) {
   return raw;
 }
 
-export function languageLabel(value) {
+export function languageLabel(value, language) {
   const normalized = normalizeLanguageValue(value);
+  if (language === "en") {
+    return (
+      LANGUAGE_LABELS_EN[normalized] ||
+      LANGUAGE_LABEL_BY_SLUG[normalized] ||
+      String(value || "")
+    );
+  }
   return LANGUAGE_LABEL_BY_SLUG[normalized] || String(value || "");
 }
 
@@ -1202,6 +1852,7 @@ export const CONDITIONS = [
   { value: "confused", label: "Замешательство" },
   { value: "controlled", label: "Контролируемый" },
   { value: "dazzled", label: "Ослеплённый" },
+  { value: "dead", label: "Мёртв" },
   { value: "deafened", label: "Оглохший" },
   { value: "doomed", label: "Обречён" },
   { value: "drained", label: "Истощён" },
@@ -1227,7 +1878,15 @@ export const CONDITIONS = [
   { value: "stupefied", label: "Отуплён" },
   { value: "unconscious", label: "Без сознания" },
   { value: "wounded", label: "Ранен" },
-];
+].map((condition) => ({
+  ...condition,
+  labelKey:
+    "PF2E.Platform.Condition." +
+    condition.value
+      .split("-")
+      .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+      .join(""),
+}));
 
 // ---------------------------------------------------------------------------
 // PF2e Remastered preparation is implemented in @pf2e/core and re-exported

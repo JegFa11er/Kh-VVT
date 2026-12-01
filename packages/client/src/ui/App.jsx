@@ -50,30 +50,39 @@ export default function App() {
   }, []);
 
   return (
-    <div className="ui-layer">
-      <ErrorBoundary {...boundaryProps}>
-        <Toolbar />
-      </ErrorBoundary>
-      <ErrorBoundary {...boundaryProps}>
-        <PlayerList />
-      </ErrorBoundary>
-      <ErrorBoundary {...boundaryProps}>
-        <Hotbar />
-      </ErrorBoundary>
-      <ToastHost />
-      <OverlayHost />
-      <ErrorBoundary {...boundaryProps}>
-        <RightSidebar onOpenCompendium={openCompendium} />
-      </ErrorBoundary>
-
-      {compendiumOpen ? (
+    // Root boundary: if a widget ever throws outside its local boundary the
+    // canvas stays alive and the user still sees a retryable message instead of
+    // an unmounted, empty #ui-root.
+    <ErrorBoundary {...boundaryProps}>
+      <div className="ui-layer">
         <ErrorBoundary {...boundaryProps}>
-          <CompendiumBrowser
-            initialTabId={compendiumTab}
-            onClose={() => setCompendiumOpen(false)}
-          />
+          <Toolbar />
         </ErrorBoundary>
-      ) : null}
-    </div>
+        <ErrorBoundary {...boundaryProps}>
+          <PlayerList />
+        </ErrorBoundary>
+        <ErrorBoundary {...boundaryProps}>
+          <Hotbar />
+        </ErrorBoundary>
+        <ErrorBoundary {...boundaryProps}>
+          <ToastHost />
+        </ErrorBoundary>
+        <ErrorBoundary {...boundaryProps}>
+          <OverlayHost />
+        </ErrorBoundary>
+        <ErrorBoundary {...boundaryProps}>
+          <RightSidebar onOpenCompendium={openCompendium} />
+        </ErrorBoundary>
+
+        {compendiumOpen ? (
+          <ErrorBoundary {...boundaryProps}>
+            <CompendiumBrowser
+              initialTabId={compendiumTab}
+              onClose={() => setCompendiumOpen(false)}
+            />
+          </ErrorBoundary>
+        ) : null}
+      </div>
+    </ErrorBoundary>
   );
 }

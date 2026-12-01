@@ -391,10 +391,12 @@ test("striking/potency runes and two-handed usage feed the Strike math", functio
   // Str +4 + master martial (level 5 + 6) + potency 2 = 17.
   assert.equal(strike.attack, 17);
   assert.equal(strike.itemBonus, 2);
-  // Striking rune: 1d8 becomes 2d8, then +Str 4 and +1 item damage.
-  assert.equal(strike.damage, "2d8+5");
+  // two-hand-d10 replaces the base die (1d8 -> 1d10) before striking, so the
+  // Runic Warhammer deals 2d10 + Str 4 + 1 item damage while held in two hands.
+  assert.equal(strike.damage, "2d10+5");
   assert.equal(strike.striking, 1);
   assert.equal(strike.handsHeld, 2);
+  assert.equal(strike.twoHandApplied, true);
 });
 
 test("Bulk counts ten Light items as one Bulk and applies the backpack rule", function () {

@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 
+import { formatMessage, translateTrait, useTranslation } from "../../i18n.js";
+import EnrichedText from "../../EnrichedText.jsx";
 import { ModalShell } from "./CharacterModals.jsx";
-
-const PLACEHOLDER_IMAGE = "/assets/ui/item-placeholder.svg";
+import { PLACEHOLDER_IMAGE, resolveIconPath } from "../../icon-resolver.js";
 
 /**
  * Step 5.7: read-only item sheet.
@@ -14,20 +15,20 @@ const PLACEHOLDER_IMAGE = "/assets/ui/item-placeholder.svg";
  */
 
 const RULE_LABELS = {
-  ActiveEffectLike: "Изменение эффекта",
-  AdjustModifier: "Корректировка модификатора",
-  AdjustStrike: "Корректировка удара",
-  ChoiceSet: "Набор выбора",
-  DamageDice: "Кости урона",
-  FlatModifier: "Плоский модификатор",
-  GrantItem: "Выдаёт предмет",
-  ItemAlteration: "Изменение предмета",
-  Note: "Примечание",
-  RollOption: "Опция проверки",
-  Sense: "Чувство",
-  SubstituteRoll: "Замена броска",
-  TokenLight: "Свет токена",
-  TokenEffectIcon: "Иконка эффекта",
+  ActiveEffectLike: "PF2E.Platform.Sheet.RuleActiveEffectLike",
+  AdjustModifier: "PF2E.Platform.Sheet.RuleAdjustModifier",
+  AdjustStrike: "PF2E.Platform.Sheet.RuleAdjustStrike",
+  ChoiceSet: "PF2E.Platform.Sheet.RuleChoiceSet",
+  DamageDice: "PF2E.Platform.Sheet.RuleDamageDice",
+  FlatModifier: "PF2E.Platform.Sheet.RuleFlatModifier",
+  GrantItem: "PF2E.Platform.Sheet.RuleGrantItem",
+  ItemAlteration: "PF2E.Platform.Sheet.RuleItemAlteration",
+  Note: "PF2E.Platform.Sheet.RuleNote",
+  RollOption: "PF2E.Platform.Sheet.RuleRollOption",
+  Sense: "PF2E.Platform.Sheet.RuleSense",
+  SubstituteRoll: "PF2E.Platform.Sheet.RuleSubstituteRoll",
+  TokenLight: "PF2E.Platform.Sheet.RuleTokenLight",
+  TokenEffectIcon: "PF2E.Platform.Sheet.RuleTokenEffectIcon",
 };
 
 const RULE_IGNORED_FIELDS = new Set([
@@ -139,11 +140,14 @@ function ruleDetail(rule) {
     .join(" · ");
 }
 
-function ruleLabel(rule) {
+function ruleLabel(rule, t) {
   if (rule.label) {
     return String(rule.label);
   }
-  return RULE_LABELS[rule.key] || String(rule.key || "Правило");
+  const key = RULE_LABELS[rule.key];
+  return key
+    ? t(key, String(rule.key))
+    : t("PF2E.Platform.Sheet.RuleFallback", "Rule");
 }
 
 export default function ItemSheetModal({
@@ -152,7 +156,9 @@ export default function ItemSheetModal({
   onClose,
   onEdit,
   canEdit = false,
+  actor = null,
 }) {
+  const { t } = useTranslation();
   const [imageFailed, setImageFailed] = useState(false);
   useEffect(() => {
     setImageFailed(false);
@@ -162,9 +168,10 @@ export default function ItemSheetModal({
   }
   const imageSrc = imageFailed
     ? PLACEHOLDER_IMAGE
-    : typeof item.img === "string" && item.img.trim() !== ""
-      ? item.img
-      : PLACEHOLDER_IMAGE;
+    : resolveIconPath(item && item.img, {
+        type: item && item.type,
+        traits: itemTraits(item),
+      });
   const traits = itemTraits(item);
   const rules = itemRules(item);
   const description = itemDescription(item);
@@ -179,24 +186,42 @@ export default function ItemSheetModal({
   const bulk =
     bulkNode !== null && typeof bulkNode === "object" ? bulkNode.value : bulkNode;
   const meta = [
-    { label: "Тип", value: item.type || "—" },
-    { label: "Уровень", value: level === undefined || level === null ? "—" : String(level) },
-    { label: "Редкость", value: rarity || "—" },
-    { label: "Масса", value: bulk === undefined || bulk === null || bulk === "" ? "—" : String(bulk) },
-    { label: "Количество", value: item.quantity === undefined ? "—" : String(item.quantity) },
-    { label: "Источник", value: item.source || system.source?.value || "—" },
+    { label: t("PF2E.Platform.Sheet.FieldType", "Type"), value: item.type || "—" },
+    {
+      label: t("PF2E.Platform.Sheet.FieldLevel", "Level"),
+      value: level === undefined || level === null ? "—" : String(level),
+    },
+    {
+      label: t("PF2E.Platform.Sheet.FieldRarity", "Rarity"),
+      value: rarity || "—",
+    },
+    {
+      label: t("PF2E.Platform.Sheet.FieldMass", "Bulk"),
+      value:
+        bulk === undefined || bulk === null || bulk === ""
+          ? "—"
+          : String(bulk),
+    },
+    {
+      label: t("PF2E.Platform.Sheet.FieldQuantity", "Quantity"),
+      value: item.quantity === undefined ? "—" : String(item.quantity),
+    },
+    {
+      label: t("PF2E.Platform.Sheet.FieldSource", "Source"),
+      value: item.source || system.source?.value || "—",
+    },
   ];
 
   return (
     <ModalShell
-      title={title || item.name || "Предмет"}
+      title={title || item.name || t("PF2E.Platform.Sheet.Item", "Item")}
       icon={null}
       onClose={onClose}
       wide
       footer={
         <>
           <button type="button" className="ui-button" onClick={onClose}>
-            Закрыть
+            {t("PF2E.Platform.Sheet.CloseDialog", "Close")}
           </button>
           {canEdit && typeof onEdit === "function" ? (
             <button
@@ -207,7 +232,7 @@ export default function ItemSheetModal({
                 onEdit(item);
               }}
             >
-              ✎ Изменить данные
+              {t("PF2E.Platform.Sheet.EditData", "✎ Edit Data")}
             </button>
           ) : null}
         </>
@@ -224,10 +249,18 @@ export default function ItemSheetModal({
             />
           </span>
           <div className="pf2e-item-sheet__title">
-            <h3>{item.name || "Без названия"}</h3>
+            <h3>{item.name || t("PF2E.Platform.Sheet.Untitled", "Untitled")}</h3>
             <span className="pf2e-item-sheet__subtitle">
-              {item.type || "предмет"}
-              {level !== undefined && level !== null ? " · уровень " + level : ""}
+              {item.type || t("PF2E.Platform.Sheet.ItemTypeLower", "item")}
+              {level !== undefined && level !== null
+                ? formatMessage(
+                    t(
+                      "PF2E.Platform.Sheet.LevelShortSuffix",
+                      " · level {level}",
+                    ),
+                    { level },
+                  )
+                : ""}
             </span>
           </div>
         </header>
@@ -242,14 +275,16 @@ export default function ItemSheetModal({
         </dl>
 
         <section className="pf2e-item-sheet__section">
-          <h4>Теги</h4>
+          <h4>{t("PF2E.Platform.Sheet.Tags", "Tags")}</h4>
           {traits.length === 0 ? (
-            <p className="pf2e-empty-inline">Теги не заданы.</p>
+            <p className="pf2e-empty-inline">
+              {t("PF2E.Platform.Sheet.NoTags", "No tags set.")}
+            </p>
           ) : (
             <ul className="pf2e-tag-list pf2e-item-sheet__traits">
               {traits.map((trait, index) => (
                 <li className="pf2e-tag" key={trait + ":" + index}>
-                  {trait}
+                  {translateTrait(trait)}
                 </li>
               ))}
             </ul>
@@ -257,25 +292,33 @@ export default function ItemSheetModal({
         </section>
 
         <section className="pf2e-item-sheet__section">
-          <h4>Описание</h4>
+          <h4>{t("PF2E.Platform.Sheet.Description", "Description")}</h4>
           {description ? (
-            <p className="pf2e-item-sheet__description">{description}</p>
+            <EnrichedText
+              text={description}
+              actor={actor}
+              className="pf2e-item-sheet__description"
+            />
           ) : (
-            <p className="pf2e-empty-inline">Описание отсутствует.</p>
+            <p className="pf2e-empty-inline">
+              {t("PF2E.Platform.Sheet.NoDescription", "No description.")}
+            </p>
           )}
         </section>
 
         <section className="pf2e-item-sheet__section">
-          <h4>Правила предмета</h4>
+          <h4>{t("PF2E.Platform.Sheet.ItemRules", "Item Rules")}</h4>
           {rules.length === 0 ? (
-            <p className="pf2e-empty-inline">Правила не заданы.</p>
+            <p className="pf2e-empty-inline">
+              {t("PF2E.Platform.Sheet.NoRules", "No rules set.")}
+            </p>
           ) : (
             <ol className="pf2e-item-sheet__rules">
               {rules.map((rule, index) => {
                 const detail = ruleDetail(rule);
                 return (
                   <li key={String(rule.key || "rule") + ":" + index}>
-                    <strong>{ruleLabel(rule)}</strong>
+                    <strong>{ruleLabel(rule, t)}</strong>
                     {detail ? <span>{detail}</span> : null}
                   </li>
                 );

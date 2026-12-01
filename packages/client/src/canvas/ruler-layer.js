@@ -1,5 +1,8 @@
 import { Container, Graphics, Text } from "pixi.js";
 
+import SurfacesAndAuras from "@pf2e/core/src/Core/Rules/surfaces-and-auras.js";
+import { formatMessage, t } from "../ui/i18n.js";
+
 /**
  * PF2e distance ruler with Foundry-style waypoints.
  *
@@ -8,6 +11,10 @@ import { Container, Graphics, Text } from "pixi.js";
  * line from start to end) and sums the PF2e 5-10-5 distance of each segment.
  * The path lives in world space; stroke width and label scale compensate for
  * camera zoom.
+ *
+ * Step 7.4: the path is also evaluated by `Rules.SurfacesAndAuras`. Difficult
+ * terrain adds its surcharge to the label and the selected token's elevation
+ * suppresses every ground surface (flying tokens).
  */
 export class RulerLayer extends Container {
   constructor(app, viewport, grid) {
@@ -24,6 +31,9 @@ export class RulerLayer extends Container {
     this.endPoint = null;
     /** @type {Array<{cell:{col:number,row:number}, point:{x:number,y:number}}>} */
     this.waypoints = [];
+    /** Step 7.4: surface provider (`SurfaceLayer.serialize`) and token info. */
+    this.getSurfaces = null;
+    this.getTokenInfo = null;
 
     this.graphics = new Graphics();
     this.labelText = new Text({
@@ -93,6 +103,11 @@ export class RulerLayer extends Container {
     this._render();
   }
 
+  /**
+   * Step 6.9: releasing LMB ends the measurement *and removes it*. The ruler
+   * only exists while the button is held, so `end()` never leaves a stale line
+   * on the canvas.
+   */
   end(worldPoint) {
     if (!this.dragging) {
       return;
@@ -101,8 +116,7 @@ export class RulerLayer extends Container {
       this.endCell = this.grid.cellFromWorld(worldPoint);
       this.endPoint = this.grid.cellCenter(this.endCell);
     }
-    this.dragging = false;
-    this._render();
+    this.cancel();
   }
 
   cancel() {
@@ -155,12 +169,24 @@ export class RulerLayer extends Container {
   _buildPath() {
     const anchors = this._anchors();
     const points = [];
-    let cells = 0;
+    const steps = [];
+
+    const pushStep = (cell) => {
+      const last = steps[steps.length - 1];
+      if (
+        last &&
+        last.gridX === cell.col &&
+        last.gridY === cell.row
+      ) {
+        return false;
+      }
+      steps.push({ gridX: cell.col, gridY: cell.row });
+      return true;
+    };
 
     for (let index = 0; index < anchors.length - 1; index += 1) {
       const from = anchors[index];
       const to = anchors[index + 1];
-      cells += this.grid.measureCells(from, to).cells;
       for (const cell of this.grid.cellsBetween(from, to)) {
         const point = this.grid.cellCenter(cell);
         const last = points[points.length - 1];
@@ -171,6 +197,7 @@ export class RulerLayer extends Container {
         ) {
           points.push(point);
         }
+        pushStep(cell);
       }
     }
 
@@ -178,8 +205,33 @@ export class RulerLayer extends Container {
       points.push(this.grid.cellCenter(anchors[0]));
     }
 
-    const feetPerCell = this.grid.feetPerCell || 5;
-    return { points, cells, feet: cells * feetPerCell };
+    const tokenInfo =
+      typeof this.getTokenInfo === "function" ? this.getTokenInfo() : null;
+    const surfaces =
+      typeof this.getSurfaces === "function" ? this.getSurfaces() : [];
+    const movement = SurfacesAndAuras.evaluateMovementPath({
+      steps: steps,
+      surfaces: Array.isArray(surfaces) ? surfaces : [],
+      widthSquares: Number(tokenInfo && tokenInfo.widthSquares) || 1,
+      elevation: Number(tokenInfo && tokenInfo.elevation) || 0,
+    });
+
+    return {
+      points,
+      // `evaluateMovementPath` owns 5-10-5 parity across waypoint boundaries and
+      // folds the terrain surcharge in.
+      cells: Math.round(movement.baseCostFeet / 5),
+      feet: movement.totalCostFeet,
+      baseFeet: movement.baseCostFeet,
+      terrainExtraFeet: movement.terrainExtraFeet,
+      terrainType:
+        movement.terrainExtraFeet >= 10
+          ? "greater"
+          : movement.terrainExtraFeet > 0
+            ? "difficult"
+            : "normal",
+      hazardTriggers: movement.hazardTriggers,
+    };
   }
 
   _render() {
@@ -233,8 +285,28 @@ export class RulerLayer extends Container {
       alpha: 1,
     });
 
-    this.labelText.text =
-      path.feet + " ft" + (path.cells > 0 ? " (" + path.cells + " кл.)" : "");
+    const distanceLabel = formatMessage(
+      t("PF2E.Platform.Ruler.Distance", "{feet} ft"),
+      { feet: path.feet },
+    );
+    const cellsLabel =
+      path.cells > 0
+        ? formatMessage(
+            t("PF2E.Platform.Ruler.Cells", " ({count} cells)"),
+            { count: path.cells },
+          )
+        : "";
+    const terrainLabel =
+      path.terrainExtraFeet > 0
+        ? formatMessage(
+            t(
+              "PF2E.Platform.Ruler.TerrainSuffix",
+              " (+{extra} ft terrain)",
+            ),
+            { extra: path.terrainExtraFeet },
+          )
+        : "";
+    this.labelText.text = distanceLabel + cellsLabel + terrainLabel;
     // The badge sits above the end of the path, not at the midpoint.
     this.labelText.position.set(
       this.endPoint.x,

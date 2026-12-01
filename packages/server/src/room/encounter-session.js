@@ -18,6 +18,16 @@ const Serializer = core.State.Serializer;
 const Actions = core.Actions;
 const Initiative = core.Initiative;
 const PrepareData = core.Actor.PrepareData;
+const AttackResolution = core.Rules.AttackResolution;
+const BasicActions = core.Rules.BasicActions;
+const CritsShieldFastHealing = core.Rules.CritsShieldFastHealing;
+const Damage = core.Rules.Damage;
+const DamageApplication = core.Rules.DamageApplication;
+const DyingAndRecovery = core.Rules.DyingAndRecovery;
+const EffectDuration = core.Rules.EffectDuration;
+const LinkedEffects = core.Rules.LinkedEffects;
+const EndOfTurnAndRolls = core.Rules.EndOfTurnAndRolls;
+const SurfacesAndAuras = core.Rules.SurfacesAndAuras;
 
 const SESSION_STATUS = Object.freeze({
   LOBBY: "lobby",
@@ -46,6 +56,16 @@ function randomPlayerColor() {
 const CHAT_VISIBILITIES = Object.freeze(["public", "gm", "blind", "self"]);
 const MAX_CHAT_TEXT_LENGTH = 4000;
 const MAX_CHAT_IMAGE_LENGTH = 500;
+// Step 7.1: one player can hold a handful of targets at once. The cap keeps a
+// hostile client from storing an unbounded list in the room snapshot.
+const MAX_TARGETS_PER_USER = 32;
+const MAX_ATTACK_TARGETS = 24;
+const MAX_COMBAT_CONDITIONS = 40;
+// Step 7.2: damage metadata and Basic Save requests are client-supplied but
+// strictly validated before they reach the chat log.
+const MAX_DAMAGE_TOTAL = 10000;
+const MAX_DAMAGE_TRAITS = 20;
+const DAMAGE_TYPE_PATTERN = /^[a-z][a-z-]*$/;
 
 // Character-sheet directories (Step 4.5). These are intentionally in-memory
 // stubs for now: the UI can create folders and entries, and every room client
@@ -62,16 +82,26 @@ const DIRECTORY_KIND_ALIASES = Object.freeze({
   journals: "journals",
 });
 const MAX_DIRECTORY_NAME_LENGTH = 120;
-// Step 6.3: scene configuration defaults. `gridSize` is the pixel size of one
-// 5-ft cell; `backgroundColor` fills the renderer outside the map image.
-const DEFAULT_SCENE_GRID_SIZE = 100;
-const MIN_SCENE_GRID_SIZE = 20;
-const MAX_SCENE_GRID_SIZE = 400;
-const DEFAULT_SCENE_BACKGROUND = "#12151c";
+// Phase 12.4: Foundry-style scene and grid configuration defaults.
+const DEFAULT_SCENE_SETTINGS = Object.freeze({
+  gridType: "square",
+  gridSize: 100,
+  gridDistance: 5,
+  gridUnits: "ft",
+  gridLineWidth: 1,
+  gridColor: "#000000",
+  gridAlpha: 0.2,
+  width: 1920,
+  height: 1080,
+  padding: 0,
+  offsetX: 0,
+  offsetY: 0,
+  backgroundColor: "#0b0d11",
+});
+const SCENE_GRID_TYPES = new Set(["square", "gridless", "hex-odd", "hex-even"]);
 // Step 4.8: a character sheet may carry a large `system` payload. Cap it so a
 // malicious/broken client cannot bloat session.json or the write queue.
 const MAX_ACTOR_SYSTEM_BYTES = 256 * 1024;
-const DEFAULT_FOLDER_COLOR = "#3a4356";
 // Step 4.8: every scene owns a canvas payload. Arrays are capped so a broken
 // client cannot exhaust the persistence queue with an unbounded object list.
 const MAX_SCENE_OBJECTS = 4000;
@@ -82,6 +112,30 @@ const FOG_DATA_URL_PATTERN = /^data:image\/png;base64,[A-Za-z0-9+/=]+$/;
 // Step 5.4: reserved key that keeps a pre-5.4 flat scene texture available as
 // a fallback while the world migrates to per-actor exploration.
 const FOG_SCENE_FALLBACK_KEY = "__scene__";
+// Step 6.9: terrain/effect rectangles. A surface is always grid-aligned, so the
+// server stores integer cell coordinates instead of free-floating pixels.
+const SURFACE_TYPES = Object.freeze({
+  DIFFICULT: "difficult",
+  GREATER: "greater",
+  HAZARDOUS: "hazardous",
+});
+const SURFACE_TYPE_SET = new Set(Object.values(SURFACE_TYPES));
+const MAX_SURFACE_FORMULA_LENGTH = 60;
+const MAX_SURFACE_DAMAGE_TYPE_LENGTH = 40;
+const MAX_SURFACE_SIZE_CELLS = 1000;
+// Step 8.2: measured area templates (burst / emanation / cone / line).
+const TEMPLATE_SHAPES = Object.freeze({
+  BURST: "burst",
+  EMANATION: "emanation",
+  CONE: "cone",
+  LINE: "line",
+});
+const TEMPLATE_SHAPE_SET = new Set(Object.values(TEMPLATE_SHAPES));
+const MAX_TEMPLATE_COORDINATE = 1000;
+const MAX_TEMPLATE_DISTANCE_FEET = 1000;
+const MAX_TEMPLATE_WIDTH_FEET = 100;
+const MAX_TEMPLATE_SOURCE_CELLS = 1000;
+const MAX_TEMPLATE_OWNER_LENGTH = 80;
 
 // Phase 6.1: Foundry-compatible ownership matrix. Every actor stores
 // `ownership = { default: 0, [userId]: 3 }`; the GM always resolves to 3.
@@ -140,16 +194,45 @@ function normalizeHexColor(value) {
   return /^#[0-9a-fA-F]{6}$/.test(color) ? color.toLowerCase() : null;
 }
 
-/** Step 6.3: one scene cell is 20..400 px; the Foundry default is 100. */
-function normalizeSceneGridSize(value) {
+function boundedNumber(value, min, max, fallback, integer = false) {
   const size = Number(value);
   if (!Number.isFinite(size)) {
-    return DEFAULT_SCENE_GRID_SIZE;
+    return fallback;
   }
-  return Math.max(
-    MIN_SCENE_GRID_SIZE,
-    Math.min(MAX_SCENE_GRID_SIZE, Math.round(size)),
-  );
+  const normalized = integer ? Math.round(size) : size;
+  return Math.max(min, Math.min(max, normalized));
+}
+
+/** Normalize all persisted scene settings, preserving defaults for absent keys. */
+function normalizeSceneSettings(raw, base = DEFAULT_SCENE_SETTINGS) {
+  const source = raw !== null && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  const defaults = base || DEFAULT_SCENE_SETTINGS;
+  const gridType = source.gridType === undefined
+    ? defaults.gridType
+    : SCENE_GRID_TYPES.has(source.gridType) ? source.gridType : DEFAULT_SCENE_SETTINGS.gridType;
+  const gridColor = source.gridColor === undefined
+    ? defaults.gridColor
+    : normalizeHexColor(source.gridColor) || DEFAULT_SCENE_SETTINGS.gridColor;
+  const backgroundColor = source.backgroundColor === undefined
+    ? defaults.backgroundColor
+    : normalizeHexColor(source.backgroundColor) || DEFAULT_SCENE_SETTINGS.backgroundColor;
+  return {
+    gridType: gridType,
+    gridSize: boundedNumber(source.gridSize, 20, 400, defaults.gridSize, true),
+    gridDistance: boundedNumber(source.gridDistance, 1, 100, defaults.gridDistance),
+    gridUnits: typeof source.gridUnits === "string"
+      ? source.gridUnits.trim().slice(0, 16)
+      : defaults.gridUnits,
+    gridLineWidth: boundedNumber(source.gridLineWidth, 1, 4, defaults.gridLineWidth, true),
+    gridColor: gridColor,
+    gridAlpha: boundedNumber(source.gridAlpha, 0, 1, defaults.gridAlpha),
+    width: boundedNumber(source.width, 200, 16000, defaults.width, true),
+    height: boundedNumber(source.height, 200, 16000, defaults.height, true),
+    padding: boundedNumber(source.padding, 0, 0.5, defaults.padding),
+    offsetX: boundedNumber(source.offsetX, -4000, 4000, defaults.offsetX, true),
+    offsetY: boundedNumber(source.offsetY, -4000, 4000, defaults.offsetY, true),
+    backgroundColor: backgroundColor,
+  };
 }
 
 /**
@@ -176,9 +259,16 @@ function createEmptyDirectories() {
   return directories;
 }
 
-/** Shape of the canvas payload stored per scene (Step 4.8). */
+/** Shape of the canvas payload stored per scene (Step 4.8 / Step 6.9). */
 function createEmptySceneCanvas() {
-  return { walls: [], drawings: [], lights: [], tokens: [] };
+  return Object.assign({}, DEFAULT_SCENE_SETTINGS, {
+    walls: [],
+    drawings: [],
+    lights: [],
+    tokens: [],
+    surfaces: [],
+    templates: [],
+  });
 }
 
 function cloneSceneObjectList(value) {
@@ -193,16 +283,242 @@ function cloneSceneObjectList(value) {
     .map(clonePlainData);
 }
 
+/** Step 8.3: elevation is a bounded integer, hidden is a boolean. */
+function normalizeTokenElevation(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) {
+    return 0;
+  }
+  return Math.trunc(Math.max(-100000, Math.min(100000, number)));
+}
+
+/**
+ * Scene tokens keep their authored fields but always expose `elevation` and
+ * `hidden`, so persistence, broadcasts and the client contract stay uniform.
+ */
+function sanitizeTokenList(value) {
+  return cloneSceneObjectList(value).map(function (token) {
+    const result = Object.assign({}, token);
+    result.elevation = normalizeTokenElevation(
+      result.elevation !== undefined ? result.elevation : result.elevationFt,
+    );
+    result.hidden = Boolean(result.hidden);
+    delete result.elevationFt;
+    return result;
+  });
+}
+
+/** Positive cell count (a surface must always cover at least one cell). */
+function normalizeSurfaceDimension(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) {
+    return 1;
+  }
+  return Math.max(1, Math.min(MAX_SURFACE_SIZE_CELLS, Math.trunc(number)));
+}
+
+/**
+ * Step 6.9: damage formulas are deliberately restricted to dice/arithmetic
+ * characters. Anything else is discarded instead of being echoed back into the
+ * chat/roll pipeline.
+ */
+function normalizeSurfaceDamageFormula(value) {
+  if (typeof value !== "string") {
+    return "";
+  }
+  const trimmed = value.trim();
+  if (trimmed === "" || trimmed.length > MAX_SURFACE_FORMULA_LENGTH) {
+    return "";
+  }
+  return /^[0-9dD+\-*/()\s]+$/.test(trimmed) ? trimmed : "";
+}
+
+function normalizeSurfaceDamageType(value) {
+  if (typeof value !== "string") {
+    return null;
+  }
+  const trimmed = value.trim();
+  if (trimmed === "") {
+    return null;
+  }
+  return trimmed.slice(0, MAX_SURFACE_DAMAGE_TYPE_LENGTH);
+}
+
+/**
+ * Coerce a client/disk surface into `{ id, type, gridX, gridY, width, height,
+ * damageFormula, damageType }`. Invalid types are rejected (`null`); an empty
+ * id is preserved so `createSurface` can assign the next server sequence.
+ */
+function sanitizeSurface(raw) {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    return null;
+  }
+  const type = typeof raw.type === "string" ? raw.type.trim() : "";
+  if (!SURFACE_TYPE_SET.has(type)) {
+    return null;
+  }
+  return {
+    id:
+      typeof raw.id === "string" && raw.id.trim() !== ""
+        ? raw.id.trim().slice(0, 80)
+        : "",
+    type: type,
+    gridX: normalizeGridCoordinate(raw.gridX),
+    gridY: normalizeGridCoordinate(raw.gridY),
+    width: normalizeSurfaceDimension(raw.width),
+    height: normalizeSurfaceDimension(raw.height),
+    damageFormula: normalizeSurfaceDamageFormula(raw.damageFormula),
+    damageType: normalizeSurfaceDamageType(raw.damageType),
+  };
+}
+
+function sanitizeSurfaceList(value) {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  const result = [];
+  for (const raw of value.slice(0, MAX_SCENE_OBJECTS)) {
+    const surface = sanitizeSurface(raw);
+    if (surface && surface.id !== "") {
+      result.push(surface);
+    }
+  }
+  return result;
+}
+
+/** Grid-space coordinate for a template origin (fractions allowed for lines). */
+function normalizeTemplateCoordinate(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) {
+    return 0;
+  }
+  return Math.max(
+    0,
+    Math.min(MAX_TEMPLATE_COORDINATE, Math.round(number * 100) / 100),
+  );
+}
+
+function normalizeTemplateDistance(value, fallback) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) {
+    return fallback;
+  }
+  return Math.max(
+    5,
+    Math.min(MAX_TEMPLATE_DISTANCE_FEET, Math.round(number / 5) * 5),
+  );
+}
+
+function normalizeTemplateDirection(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) {
+    return 0;
+  }
+  const normalized = ((number % 360) + 360) % 360;
+  return Math.round(normalized * 10) / 10;
+}
+
+function normalizeTemplateWidth(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) {
+    return 5;
+  }
+  return Math.max(5, Math.min(MAX_TEMPLATE_WIDTH_FEET, Math.round(number / 5) * 5));
+}
+
+function normalizeTemplateSourceBox(raw) {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    return null;
+  }
+  return {
+    x: Math.max(
+      0,
+      Math.min(
+        MAX_TEMPLATE_COORDINATE,
+        Math.trunc(Number(raw.x) || 0),
+      ),
+    ),
+    y: Math.max(
+      0,
+      Math.min(
+        MAX_TEMPLATE_COORDINATE,
+        Math.trunc(Number(raw.y) || 0),
+      ),
+    ),
+    w: Math.max(
+      1,
+      Math.min(MAX_TEMPLATE_SOURCE_CELLS, Math.trunc(Number(raw.w) || 1)),
+    ),
+    h: Math.max(
+      1,
+      Math.min(MAX_TEMPLATE_SOURCE_CELLS, Math.trunc(Number(raw.h) || 1)),
+    ),
+  };
+}
+
+/**
+ * Step 8.2: coerce a client/disk measured template into the persisted shape.
+ * The origin is stored in grid units (never pixels) so changing the scene grid
+ * size keeps the same area. Invalid shapes are rejected.
+ */
+function sanitizeTemplate(raw) {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    return null;
+  }
+  const shape = typeof raw.shape === "string" ? raw.shape.trim().toLowerCase() : "";
+  if (!TEMPLATE_SHAPE_SET.has(shape)) {
+    return null;
+  }
+  return {
+    id:
+      typeof raw.id === "string" && raw.id.trim() !== ""
+        ? raw.id.trim().slice(0, 80)
+        : "",
+    shape: shape,
+    originX: normalizeTemplateCoordinate(raw.originX),
+    originY: normalizeTemplateCoordinate(raw.originY),
+    distanceFeet: normalizeTemplateDistance(
+      raw.distanceFeet,
+      shape === "line" ? 30 : shape === "burst" ? 20 : 15,
+    ),
+    directionDeg: normalizeTemplateDirection(raw.directionDeg),
+    widthFeet: normalizeTemplateWidth(raw.widthFeet),
+    sourceBox: normalizeTemplateSourceBox(raw.sourceBox),
+    includesSelf: Boolean(raw.includesSelf),
+    ownerId:
+      typeof raw.ownerId === "string"
+        ? raw.ownerId.trim().slice(0, MAX_TEMPLATE_OWNER_LENGTH)
+        : "",
+    color: normalizeHexColor(raw.color),
+  };
+}
+
+function sanitizeTemplateList(value) {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  const result = [];
+  for (const raw of value.slice(0, MAX_SCENE_OBJECTS)) {
+    const template = sanitizeTemplate(raw);
+    if (template && template.id !== "") {
+      result.push(template);
+    }
+  }
+  return result;
+}
+
 /** Coerce arbitrary client data into the scene-canvas contract. */
 function sanitizeSceneCanvas(raw) {
   const source =
     raw !== null && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
-  return {
+  return Object.assign({}, normalizeSceneSettings(source), {
     walls: cloneSceneObjectList(source.walls),
     drawings: cloneSceneObjectList(source.drawings),
     lights: cloneSceneObjectList(source.lights),
-    tokens: cloneSceneObjectList(source.tokens),
-  };
+    tokens: sanitizeTokenList(source.tokens),
+    surfaces: sanitizeSurfaceList(source.surfaces),
+    templates: sanitizeTemplateList(source.templates),
+  });
 }
 
 /**
@@ -329,7 +645,12 @@ function mergeDirectories(raw) {  const directories = createEmptyDirectories();
         .filter(function (folder) {
           return folder !== null && typeof folder === "object";
         })
-        .map(clonePlainData);
+        .map(function (folder) {
+          const copy = clonePlainData(folder);
+          copy.color = normalizeHexColor(copy.color);
+          copy.sortMode = copy.sortMode === "alpha" ? "alpha" : "manual";
+          return copy;
+        });
     }
     if (Array.isArray(source.entries)) {
       directories[kind].entries = source.entries
@@ -345,10 +666,7 @@ function mergeDirectories(raw) {  const directories = createEmptyDirectories();
             copy.ownership = normalizeOwnership(copy.ownership);
           }
           if (kind === "scenes") {
-            // Step 6.3: pre-6.3 scenes get the Foundry defaults on load.
-            copy.gridSize = normalizeSceneGridSize(copy.gridSize);
-            copy.backgroundColor =
-              normalizeHexColor(copy.backgroundColor) || DEFAULT_SCENE_BACKGROUND;
+            Object.assign(copy, normalizeSceneSettings(copy));
             copy.img =
               typeof copy.img === "string" && copy.img.trim() !== ""
                 ? copy.img.trim()
@@ -653,19 +971,270 @@ const CHAT_CARD_TYPES = Object.freeze([
   "spell-card",
   "attack-card",
   "damage-card",
+  "surface-hazard",
+  "recovery-reminder",
+  "recovery-check",
+  "basic-action-card",
+  "end-of-turn",
+  "effect-expired",
+  "fast-healing",
 ]);
 const CHAT_CARD_SAVE_TYPES = Object.freeze(["fortitude", "reflex", "will"]);
+const BASIC_ACTION_DC_TYPES = Object.freeze([
+  "fortitude",
+  "reflex",
+  "will",
+  "perception",
+  "deception",
+]);
+const CHAT_CARD_OUTCOME_KEYS = Object.freeze([
+  "critFailure",
+  "failure",
+  "success",
+  "critSuccess",
+]);
+
+function clampChatCardInteger(value, min, max, fallback) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) {
+    return fallback;
+  }
+  return Math.max(min, Math.min(max, Math.trunc(number)));
+}
 
 function trimChatCardText(value, maxLength) {
   return typeof value === "string" ? value.trim().slice(0, maxLength) : "";
 }
 
+/** Normalize a PF2e damage-type slug (`fire`, `slashing`, ...). */
+function normalizeChatDamageType(value) {
+  const text = trimChatCardText(value, 40).toLowerCase();
+  if (text === "" || !DAMAGE_TYPE_PATTERN.test(text)) {
+    return null;
+  }
+  return text;
+}
+
+/** Normalize the attack/spell traits that can bypass IWR (silver, magical...). */
+function normalizeChatDamageTraits(value) {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  const result = [];
+  const seen = new Set();
+  for (const entry of value.slice(0, MAX_DAMAGE_TRAITS)) {
+    const trait = trimChatCardText(entry, 40).toLowerCase();
+    if (trait === "" || !DAMAGE_TYPE_PATTERN.test(trait) || seen.has(trait)) {
+      continue;
+    }
+    seen.add(trait);
+    result.push(trait);
+  }
+  return result;
+}
+
 /**
- * Step 5.6: interactive chat cards.
+ * Step 7.2: normalized `{ total, type, traits }` damage metadata.
+ *
+ * `input` may be the explicit `damage` object sent by the client; when it is
+ * absent but the message contains a non-d20 dice roll (or a damage card), the
+ * rolled total is attached automatically.
+ */
+function normalizeChatDamage(value, dice, card) {
+  const raw =
+    value !== null && typeof value === "object" && !Array.isArray(value)
+      ? value
+      : null;
+
+  const isDamageRoll =
+    Boolean(
+      card &&
+        (card.damageFormula ||
+          card.damageType ||
+          card.type === "damage-card"),
+    ) ||
+    Boolean(dice && !dice.keep && (dice.sides !== 20 || dice.count > 1));
+
+  if (!raw && !isDamageRoll) {
+    return null;
+  }
+
+  let total =
+    raw && raw.total !== undefined ? Number(raw.total) : Number.NaN;
+  if (!Number.isFinite(total) && dice) {
+    total = Number(dice.total);
+  }
+  if (!Number.isFinite(total)) {
+    return null;
+  }
+
+  const type =
+    (raw ? normalizeChatDamageType(raw.type) : null) ||
+    (card ? normalizeChatDamageType(card.damageType) : null) ||
+    "untyped";
+  const traits = normalizeChatDamageTraits(
+    raw && raw.traits !== undefined
+      ? raw.traits
+      : card
+        ? card.damageTraits
+        : [],
+  );
+
+  return {
+    total: Math.min(MAX_DAMAGE_TOTAL, Math.max(0, Math.trunc(total))),
+    type: type,
+    traits: traits,
+  };
+}
+
+/**
+ * Step 7.2: `{ type, basic, dc }` save metadata. The old card shape
+ * (`saveType` + `dc`) remains supported.
+ */
+function normalizeChatSave(value, card) {
+  const raw =
+    value !== null && typeof value === "object" && !Array.isArray(value)
+      ? value
+      : {};
+  const saveType = trimChatCardText(
+    raw.type || raw.saveType || (card && card.saveType),
+    32,
+  ).toLowerCase();
+  const dc = Number(
+    raw.dc !== undefined ? raw.dc : card ? card.dc : Number.NaN,
+  );
+  const basic =
+    raw.basic !== undefined
+      ? Boolean(raw.basic)
+      : Boolean(card && card.basicSave);
+
+  if (
+    CHAT_CARD_SAVE_TYPES.indexOf(saveType) === -1 ||
+    !Number.isFinite(dc) ||
+    dc <= 0
+  ) {
+    return null;
+  }
+
+  return {
+    type: saveType,
+    basic: basic,
+    dc: Math.trunc(dc),
+  };
+}
+
+/**
+ * Phase 10.3: end-of-turn chat payload.
+ *
+ * `{ frightened: { previous, next, removed }, persistent: [{ formula,
+ * damageType, finalDamage, dc, flatRoll, recovered }], totalDamage }`.
+ * The server builds it from the authoritative tick; clients only render it.
+ */
+function normalizeEndOfTurnCard(value) {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    return null;
+  }
+
+  let frightened = null;
+  if (
+    value.frightened !== null &&
+    typeof value.frightened === "object" &&
+    !Array.isArray(value.frightened)
+  ) {
+    const previous = clampChatCardInteger(value.frightened.previous, 0, 99, 0);
+    const next = clampChatCardInteger(value.frightened.next, 0, 99, 0);
+    if (previous > 0) {
+      frightened = {
+        previous: previous,
+        next: next,
+        removed: Boolean(value.frightened.removed) || next <= 0,
+      };
+    }
+  }
+
+  const persistent = [];
+  if (Array.isArray(value.persistent)) {
+    for (const entry of value.persistent.slice(0, 20)) {
+      if (entry === null || typeof entry !== "object" || Array.isArray(entry)) {
+        continue;
+      }
+      const formula = trimChatCardText(entry.formula, 40);
+      if (formula === "") {
+        continue;
+      }
+      persistent.push({
+        id: trimChatCardText(entry.id, 80) || null,
+        label: trimChatCardText(entry.label, 120) || null,
+        formula: formula,
+        damageType: normalizeChatDamageType(entry.damageType) || "untyped",
+        rawDamage: clampChatCardInteger(entry.rawDamage, 0, MAX_DAMAGE_TOTAL, 0),
+        finalDamage: clampChatCardInteger(entry.finalDamage, 0, MAX_DAMAGE_TOTAL, 0),
+        immune: Boolean(entry.immune),
+        weaknessApplied: clampChatCardInteger(
+          entry.weaknessApplied,
+          0,
+          MAX_DAMAGE_TOTAL,
+          0,
+        ),
+        resistanceApplied: clampChatCardInteger(
+          entry.resistanceApplied,
+          0,
+          MAX_DAMAGE_TOTAL,
+          0,
+        ),
+        dc: clampChatCardInteger(entry.dc, 1, 100, 15),
+        flatRoll: clampChatCardInteger(entry.flatRoll, 1, 20, 1),
+        recovered: Boolean(entry.recovered),
+      });
+    }
+  }
+
+  if (frightened === null && persistent.length === 0) {
+    return null;
+  }
+
+  return {
+    name: trimChatCardText(value.name, 200) || null,
+    actorId: trimChatCardText(value.actorId, 200) || null,
+    frightened: frightened,
+    persistent: persistent,
+    totalDamage: clampChatCardInteger(value.totalDamage, 0, MAX_DAMAGE_TOTAL, 0),
+  };
+}
+
+/** Normalize a chat card's `notes` (RuleElement: Note collected by the sheet). */
+function normalizeChatNotes(value) {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  const result = [];
+  for (const entry of value.slice(0, 20)) {
+    if (entry === null || typeof entry !== "object" || Array.isArray(entry)) {
+      continue;
+    }
+    const title = trimChatCardText(entry.title, 160);
+    const text = trimChatCardText(entry.text, 1000);
+    if (title === "" && text === "") {
+      continue;
+    }
+    result.push({
+      title: title || null,
+      text: text,
+      outcome: Array.isArray(entry.outcome)
+        ? entry.outcome.map((outcome) => trimChatCardText(outcome, 32)).slice(0, 4)
+        : null,
+      sourceItemId: trimChatCardText(entry.sourceItemId, 200) || null,
+    });
+  }
+  return result;
+}
+
+/**
+ * Step 5.6 / 7.2: interactive chat cards.
  *
  * A spell/attack card is stored next to the text so every client can render the
- * save-DC and damage buttons. The server validates the shape (the payload comes
- * from a client) and drops anything it does not recognise.
+ * save-DC, damage and healing buttons. The server validates the shape (the
+ * payload comes from a client) and drops anything it does not recognise.
  */
 function normalizeChatCard(value) {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
@@ -675,30 +1244,98 @@ function normalizeChatCard(value) {
   if (CHAT_CARD_TYPES.indexOf(type) === -1) {
     return null;
   }
-  const dc = Number(value.dc);
-  const saveType = trimChatCardText(value.saveType, 32).toLowerCase();
+  const saveSource =
+    value.save !== null &&
+    typeof value.save === "object" &&
+    !Array.isArray(value.save)
+      ? value.save
+      : null;
+  const dc = Number(
+    saveSource && saveSource.dc !== undefined ? saveSource.dc : value.dc,
+  );
+  const saveType = trimChatCardText(
+    saveSource
+      ? saveSource.type || saveSource.saveType
+      : value.saveType,
+    32,
+  ).toLowerCase();
+  const outcomeKey = trimChatCardText(value.outcomeKey, 32);
   return {
     type: type,
     spellId: trimChatCardText(value.spellId, 200) || null,
+    // Keep an authoritative BAM id on usage cards so clients can resolve the
+    // matching localized rule summary from the core registry.
+    actionId:
+      type === "basic-action-card"
+        ? BasicActions.getActionById(
+            trimChatCardText(value.actionId, 64).toLowerCase(),
+          )?.id || null
+        : trimChatCardText(value.actionId, 64).toLowerCase() || null,
+    actorId: trimChatCardText(value.actorId, 200) || null,
     name: trimChatCardText(value.name, 200) || null,
+    glyph: trimChatCardText(value.glyph, 8) || null,
     dc: Number.isFinite(dc) && dc > 0 ? Math.trunc(dc) : null,
     saveType:
       CHAT_CARD_SAVE_TYPES.indexOf(saveType) === -1 ? null : saveType,
+    basicSave: Boolean(
+      saveSource && saveSource.basic !== undefined
+        ? saveSource.basic
+        : value.basicSave,
+    ),
     damageFormula: trimChatCardText(value.damageFormula, 120) || null,
+    damageType: normalizeChatDamageType(value.damageType),
+    damageTraits: normalizeChatDamageTraits(value.damageTraits),
+    surfaceIds: Array.isArray(value.surfaceIds)
+      ? value.surfaceIds
+          .map((id) => trimChatCardText(id, 120))
+          .filter((id) => id !== "")
+          .slice(0, 20)
+      : [],
     description: trimChatCardText(value.description, 2000) || "",
+    // Phase 11.2: expired-effect notice (`effectName` + `name` = actor).
+    effectName: trimChatCardText(value.effectName, 200) || null,
+    // Phase 9.1: Recovery Check reminder/result metadata.
+    dying: clampChatCardInteger(value.dying, 0, 4, null),
+    wounded: clampChatCardInteger(value.wounded, 0, 3, null),
+    doomed: clampChatCardInteger(value.doomed, 0, 3, null),
+    d20: clampChatCardInteger(value.d20, 1, 20, null),
+    newDying: clampChatCardInteger(value.newDying, 0, 4, null),
+    newWounded: clampChatCardInteger(value.newWounded, 0, 3, null),
+    maxDying: clampChatCardInteger(value.maxDying, 1, 4, null),
+    outcomeKey:
+      CHAT_CARD_OUTCOME_KEYS.indexOf(outcomeKey) === -1 ? null : outcomeKey,
+    stabilized: Boolean(value.stabilized),
+    dead: Boolean(value.dead),
+    // Phase 10.3: Frightened decay + Persistent Damage ticks.
+    endOfTurn: normalizeEndOfTurnCard(value.endOfTurn),
+    // Phase 11.4: start-of-turn Fast Healing / Regeneration report.
+    healed: clampChatCardInteger(value.healed, 0, MAX_DAMAGE_TOTAL, null),
+    previousHp: clampChatCardInteger(value.previousHp, 0, MAX_DAMAGE_TOTAL, null),
+    nextHp: clampChatCardInteger(value.nextHp, 0, MAX_DAMAGE_TOTAL, null),
+    maxHp: clampChatCardInteger(value.maxHp, 0, MAX_DAMAGE_TOTAL, null),
+    fastHealingType: trimChatCardText(value.fastHealingType, 32) || null,
+    // Phase 11.5: sheet-collected RuleElement Notes and the spell cast rank.
+    notes: normalizeChatNotes(value.notes),
+    castRank: clampChatCardInteger(value.castRank, 0, 10, null),
   };
 }
 
 /**
- * Parse a Foundry-style inline dice command (`/r 4d6`, `/roll 1d20+3`).
- * The server owns the random source so every client sees the same result.
+ * Phase 11.4: roll the critical damage expression produced by
+ * `Rules.CritsShieldFastHealing.buildCritDamageSpec()`:
+ *
+ *   (1d8+4)*2+1d8        — deadly weapon
+ *   (2d12+4)*2+1d12      — fatal weapon with Striking
+ *   (1d12+4)*2+1d12+2d8  — fatal + deadly (both extra dice after doubling)
+ *
+ * The base block is doubled first; every deadly/fatal die is added once.
  */
-function parseDiceCommand(text) {
+function parseCritDiceCommand(text) {
   if (typeof text !== "string") {
     return null;
   }
   const match = text.match(
-    /\/r(?:oll)?\s+(\d{1,3})\s*d\s*(\d{1,4})(?:\s*([+-])\s*(\d{1,4}))?/i,
+    /\/r(?:oll)?\s+\(\s*(\d{1,3})\s*d\s*(\d{1,4})\s*(?:([+-])\s*(\d{1,4}))?\s*\)\s*\*\s*2((?:\s*\+\s*\d{1,3}\s*d\s*\d{1,4})*)/i,
   );
   if (!match) {
     return null;
@@ -717,7 +1354,104 @@ function parseDiceCommand(text) {
     return null;
   }
 
-  const modifier = match[3] ? Number(match[4]) * (match[3] === "-" ? -1 : 1) : 0;
+  const modifier = match[3]
+    ? Number(match[4]) * (match[3] === "-" ? -1 : 1)
+    : 0;
+  const extras = [];
+  const extraPattern = /\+\s*(\d{1,3})\s*d\s*(\d{1,4})/gi;
+  let extraMatch = extraPattern.exec(match[5] || "");
+  while (extraMatch) {
+    const extraCount = Number(extraMatch[1]);
+    const extraSides = Number(extraMatch[2]);
+    if (
+      !Number.isInteger(extraCount) ||
+      !Number.isInteger(extraSides) ||
+      extraCount < 1 ||
+      extraCount > 100 ||
+      extraSides < 2 ||
+      extraSides > 1000
+    ) {
+      return null;
+    }
+    extras.push({ count: extraCount, sides: extraSides });
+    extraMatch = extraPattern.exec(match[5] || "");
+  }
+
+  const rolls = [];
+  const rollSides = [];
+  let baseDice = 0;
+  for (let index = 0; index < count; index += 1) {
+    const roll = 1 + Math.floor(Math.random() * sides);
+    rolls.push(roll);
+    rollSides.push(sides);
+    baseDice += roll;
+  }
+
+  let extraDice = 0;
+  for (const extra of extras) {
+    for (let index = 0; index < extra.count; index += 1) {
+      const roll = 1 + Math.floor(Math.random() * extra.sides);
+      rolls.push(roll);
+      rollSides.push(extra.sides);
+      extraDice += roll;
+    }
+  }
+
+  const total = Math.max(0, (baseDice + modifier) * 2 + extraDice);
+  return {
+    command: match[0],
+    formula: match[0].replace(/^\/r(?:oll)?\s+/i, ""),
+    count: rolls.length,
+    sides: sides,
+    modifier: modifier * 2,
+    rolls: rolls,
+    rollSides: rollSides,
+    keep: null,
+    keptIndex: null,
+    total: total,
+  };
+}
+
+/**
+ * Parse a Foundry-style inline dice command (`/r 4d6`, `/roll 1d20+3`).
+ * The server owns the random source so every client sees the same result.
+ *
+ * Phase 10.3: `2d20kh` / `2d20kl` express Fortune / Misfortune. Both dice are
+ * kept in `rolls`, `keptIndex` points at the die that counts, and `total`
+ * already includes the modifier applied to that die only.
+ */
+function parseDiceCommand(text) {
+  if (typeof text !== "string") {
+    return null;
+  }
+  const match = text.match(
+    /\/r(?:oll)?\s+(\d{1,3})\s*d\s*(\d{1,4})(kh|kl)?(?:\s*([+-])\s*(\d{1,4}))?/i,
+  );
+  if (!match) {
+    return parseCritDiceCommand(text);
+  }
+
+  const count = Number(match[1]);
+  const sides = Number(match[2]);
+  if (
+    !Number.isInteger(count) ||
+    !Number.isInteger(sides) ||
+    count < 1 ||
+    count > 100 ||
+    sides < 2 ||
+    sides > 1000
+  ) {
+    return null;
+  }
+
+  const keepToken = match[3] ? match[3].toLowerCase() : null;
+  const keep =
+    keepToken === "kh" ? "higher" : keepToken === "kl" ? "lower" : null;
+  if (keep !== null && count < 2) {
+    return null;
+  }
+
+  const modifier = match[4] ? Number(match[5]) * (match[4] === "-" ? -1 : 1) : 0;
   const rolls = [];
   let sum = 0;
   for (let index = 0; index < count; index += 1) {
@@ -726,18 +1460,571 @@ function parseDiceCommand(text) {
     sum += roll;
   }
 
+  let keptIndex = null;
+  let total = sum + modifier;
+  if (keep !== null) {
+    keptIndex = 0;
+    for (let index = 1; index < rolls.length; index += 1) {
+      const better =
+        keep === "higher"
+          ? rolls[index] > rolls[keptIndex]
+          : rolls[index] < rolls[keptIndex];
+      if (better) {
+        keptIndex = index;
+      }
+    }
+    total = rolls[keptIndex] + modifier;
+  }
+
   return {
     command: match[0],
     formula:
       String(count) +
       "d" +
       String(sides) +
+      (keep === "higher" ? "kh" : keep === "lower" ? "kl" : "") +
       (modifier === 0 ? "" : (modifier > 0 ? "+" : "") + String(modifier)),
     count: count,
     sides: sides,
     modifier: modifier,
     rolls: rolls,
-    total: sum + modifier,
+    keep: keep,
+    keptIndex: keptIndex,
+    total: total,
+  };
+}
+
+/**
+ * Phase 10.3: the d20 that counts for an attack/basic-action roll.
+ * Fortune/Misfortune keep one of the two thrown dice; a plain roll keeps its
+ * only die. Returns `null` for every other shape so the resolver can reject it.
+ */
+function keptD20(dice) {
+  if (!dice || dice.sides !== 20 || !Array.isArray(dice.rolls)) {
+    return null;
+  }
+  if (dice.keep === "higher" || dice.keep === "lower") {
+    if (
+      dice.rolls.length < 2 ||
+      !Number.isInteger(dice.keptIndex) ||
+      dice.keptIndex < 0 ||
+      dice.keptIndex >= dice.rolls.length
+    ) {
+      return null;
+    }
+    return dice.rolls[dice.keptIndex];
+  }
+  if (dice.count !== 1 || dice.rolls.length !== 1) {
+    return null;
+  }
+  return dice.rolls[0];
+}
+
+/**
+ * Step 7.1: compact attacker/target snapshot sent by the sheet or the hotbar.
+ * Only the values `Rules.AttackResolution` needs are kept; the server never
+ * trusts arbitrary client objects.
+ */
+function normalizeCombatCondition(raw) {
+  if (typeof raw === "string") {
+    const value = raw.trim().toLowerCase();
+    return value === "" ? null : { value: value, value2: 0 };
+  }
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    return null;
+  }
+
+  let value = "";
+  let stage = 0;
+  if (raw.value !== null && typeof raw.value === "object") {
+    value = trimChatCardText(raw.value.value || raw.value.slug, 64).toLowerCase();
+    const nested = Number(
+      raw.value.value2 === undefined ? raw.value.value : raw.value.value2,
+    );
+    stage = Number.isFinite(nested) ? Math.max(0, Math.trunc(nested)) : 0;
+  } else if (typeof raw.value === "string") {
+    value = raw.value.trim().toLowerCase().slice(0, 64);
+    const direct = Number(raw.value2);
+    stage = Number.isFinite(direct) ? Math.max(0, Math.trunc(direct)) : 0;
+  } else {
+    value = trimChatCardText(raw.slug || raw.name, 64).toLowerCase();
+    const direct = Number(raw.value2 === undefined ? raw.value : raw.value2);
+    stage = Number.isFinite(direct) ? Math.max(0, Math.trunc(direct)) : 0;
+  }
+
+  if (value === "") {
+    return null;
+  }
+  return { value: value, value2: Math.min(stage, 99) };
+}
+
+/** Canonical Step 7.3 cover table; only these four degrees are accepted. */
+const TACTICAL_COVER_BONUS = Object.freeze({
+  none: 0,
+  lesser: 1,
+  standard: 2,
+  greater: 4,
+});
+
+/**
+ * Step 7.3: normalize the client-computed tactical block. Flanking is a
+ * boolean, and cover is snapped back to the canonical 0/1/2/4 table so a
+ * malformed client cannot invent an arbitrary AC bonus.
+ */
+function normalizeTacticalContext(raw) {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    return null;
+  }
+  const requested =
+    typeof raw.coverLevel === "string"
+      ? raw.coverLevel.trim().toLowerCase()
+      : "";
+  let level = Object.prototype.hasOwnProperty.call(
+    TACTICAL_COVER_BONUS,
+    requested,
+  )
+    ? requested
+    : "none";
+  let bonus = TACTICAL_COVER_BONUS[level];
+
+  if (level === "none") {
+    const numeric = Number(raw.coverBonus);
+    if (Number.isFinite(numeric) && numeric > 0) {
+      bonus = numeric >= 4 ? 4 : numeric >= 2 ? 2 : 1;
+      level = bonus === 4 ? "greater" : bonus === 2 ? "standard" : "lesser";
+    }
+  }
+
+  return {
+    isFlanked: raw.isFlanked === true,
+    coverBonus: bonus,
+    coverLevel: level,
+  };
+}
+
+function normalizeCombatSnapshot(raw, fallbackName) {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    return null;
+  }
+  const ac = Number(raw.ac);
+  const conditions = [];
+  if (Array.isArray(raw.conditions)) {
+    for (const entry of raw.conditions.slice(0, MAX_COMBAT_CONDITIONS)) {
+      const condition = normalizeCombatCondition(entry);
+      if (condition) {
+        conditions.push(condition);
+      }
+    }
+  }
+  return {
+    id: trimChatCardText(raw.id, 200) || null,
+    name: trimChatCardText(raw.name, 200) || fallbackName || null,
+    ac: Number.isFinite(ac) && ac > 0 ? Math.min(100, Math.trunc(ac)) : undefined,
+    conditions: conditions,
+  };
+}
+
+/**
+ * Normalize an attack-roll request:
+ * `{ kind: "attack", attacker: snapshot, targets: [{ tokenId, actorId, ...snapshot }] }`.
+ */
+function normalizeAttackRollRequest(raw) {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    return null;
+  }
+  if (trimChatCardText(raw.kind, 32).toLowerCase() !== "attack") {
+    return null;
+  }
+  const attacker = normalizeCombatSnapshot(raw.attacker, "Attacker");
+  const targets = [];
+  if (Array.isArray(raw.targets)) {
+    for (const entry of raw.targets.slice(0, MAX_ATTACK_TARGETS)) {
+      const actor = normalizeCombatSnapshot(entry, "Target");
+      if (!actor) {
+        continue;
+      }
+      targets.push({
+        tokenId: trimChatCardText(entry.tokenId, 80) || null,
+        actorId: trimChatCardText(entry.actorId, 200) || null,
+        name: actor.name,
+        tactical: normalizeTacticalContext(entry.tactical),
+        actor: actor,
+      });
+    }
+  }
+  if (targets.length === 0) {
+    return null;
+  }
+  return {
+    kind: "attack",
+    attacker: attacker,
+    targets: targets,
+    // Phase 11.5: the weapon group and item bonus of the strike, used by the
+    // chat card to display the critical specialization effect.
+    weaponGroup: trimChatCardText(raw.weaponGroup, 40).toLowerCase() || null,
+    itemBonus: clampChatCardInteger(raw.itemBonus, 0, 100, 0),
+  };
+}
+
+/**
+ * Phase 10.1: normalize a Basic Action Macro request.
+ *
+ * `{ kind: "basic-action", actionId, dcType, dc?, targets: [{ tokenId,
+ * actorId, name, dc }] }`. The action id is resolved against the authoritative
+ * `Rules.BasicActions` list, so the client cannot invent actions or swap the
+ * target defence (for example, a Grapple always checks Fortitude DC).
+ */
+function normalizeBasicActionRollRequest(raw) {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    return null;
+  }
+  if (trimChatCardText(raw.kind, 32).toLowerCase() !== "basic-action") {
+    return null;
+  }
+
+  const actionId = trimChatCardText(raw.actionId, 64).toLowerCase();
+  const action = BasicActions.getActionById(actionId);
+  if (!action) {
+    return null;
+  }
+
+  const requestedDcType = trimChatCardText(raw.dcType, 32).toLowerCase();
+  const dcType = action.targetDc
+    ? action.targetDc
+    : BASIC_ACTION_DC_TYPES.indexOf(requestedDcType) === -1
+      ? null
+      : requestedDcType;
+
+  // A fixed-DC action (Treat Wounds 15/20/30/40) carries the chosen DC at the
+  // top level instead of pretending it is a target's defence.
+  const requestedDc = Number(raw.dc);
+  const fixedDc =
+    !action.targetDc &&
+    Number.isFinite(requestedDc) &&
+    requestedDc > 0 &&
+    requestedDc <= 100
+      ? Math.trunc(requestedDc)
+      : null;
+
+  const targets = [];
+  if (Array.isArray(raw.targets)) {
+    for (const entry of raw.targets.slice(0, MAX_ATTACK_TARGETS)) {
+      if (entry === null || typeof entry !== "object" || Array.isArray(entry)) {
+        continue;
+      }
+      const dc = Number(entry.dc);
+      if (!Number.isFinite(dc) || dc <= 0 || dc > 100) {
+        continue;
+      }
+      targets.push({
+        tokenId: trimChatCardText(entry.tokenId, 80) || null,
+        actorId: trimChatCardText(entry.actorId, 200) || null,
+        name: trimChatCardText(entry.name, 200) || "Target",
+        dc: Math.trunc(dc),
+      });
+    }
+  }
+
+  return {
+    kind: "basic-action",
+    actionId: action.id,
+    actorId: trimChatCardText(raw.actorId, 200) || null,
+    dcType: dcType,
+    dc: fixedDc,
+    targets: targets,
+  };
+}
+
+/**
+ * Attach the PF2e degree of success to a Basic Action Macro. The single d20
+ * and its total belong to the server; every target is graded against its own
+ * defence DC through `Rules.BasicActions.resolveBasicActionCheck`.
+ */
+function buildBasicActionRollData(request, dice) {
+  if (!request || !dice) {
+    return null;
+  }
+  const d20 = keptD20(dice);
+  if (!Number.isInteger(d20) || !Number.isInteger(dice.total)) {
+    return null;
+  }
+
+  const overview =
+    request.dc === null
+      ? null
+      : BasicActions.resolveBasicActionCheck({
+          d20: d20,
+          total: dice.total,
+          dc: request.dc,
+        });
+
+  const targets = request.targets.map(function (target) {
+    const resolved = BasicActions.resolveBasicActionCheck({
+      d20: d20,
+      total: dice.total,
+      dc: target.dc,
+    });
+    return Object.assign({}, target, resolved);
+  });
+
+  return {
+    type: "basic-action",
+    // The request is normalized against BASIC_ACTIONS before it reaches here.
+    actionId: request.actionId,
+    dcType: request.dcType,
+    d20: d20,
+    total: dice.total,
+    dc: request.dc,
+    degree: overview ? overview.degree : null,
+    outcomeKey: overview ? overview.outcomeKey : null,
+    targets: targets,
+    // Phase 10.4: keep the normalized request so a Hero Point reroll can
+    // grade exactly the same action and target set.
+    request: request,
+  };
+}
+
+/**
+ * Attach the deterministic PF2e degree of success for every declared target to
+ * a resolved `/r 1d20…` attack. The server owns the d20, so this is the only
+ * place where the rolled total and the target AC meet.
+ */
+function buildAttackRollData(request, dice) {
+  if (!request || !dice) {
+    return null;
+  }
+  const d20 = keptD20(dice);
+  if (!Number.isInteger(d20) || !Number.isInteger(dice.total)) {
+    return null;
+  }
+
+  const targets = [];
+  for (const target of request.targets) {
+    const result = AttackResolution.resolveAttackAgainstTarget({
+      d20: d20,
+      total: dice.total,
+      attackerActor: request.attacker,
+      targetActor: target.actor,
+      tactical: target.tactical || undefined,
+    });
+    targets.push(
+      Object.assign(
+        {
+          tokenId: target.tokenId,
+          actorId: target.actorId,
+          name: target.name,
+        },
+        result,
+      ),
+    );
+  }
+
+  return {
+    type: "attack",
+    d20: d20,
+    total: dice.total,
+    targets: targets,
+    // Phase 11.5: carry the strike's weapon group/item bonus so the client can
+    // render the critical specialization effect on a critical success.
+    weaponGroup: request.weaponGroup || null,
+    itemBonus: request.itemBonus || 0,
+    // Phase 10.4: the normalized attacker/target snapshots let a Hero Point
+    // reroll re-grade the same attack without trusting the client again.
+    // Targets are flattened back into the wire snapshot shape because
+    // `normalizeAttackRollRequest` reads `id`/`ac` from the entry itself.
+    request: {
+      kind: "attack",
+      attacker: request.attacker,
+      weaponGroup: request.weaponGroup || null,
+      itemBonus: request.itemBonus || 0,
+      targets: request.targets.map(function (target) {
+        return Object.assign({}, target.actor, {
+          tokenId: target.tokenId,
+          actorId: target.actorId,
+          name: target.name,
+          tactical: target.tactical,
+        });
+      }),
+    },
+  };
+}
+
+/** First dice expression inside a card formula (`6d6 fire + 2d4` -> `6d6`). */
+function extractDamageFormula(formula) {
+  const match = String(formula || "").match(
+    /\d{1,3}\s*d\s*\d{1,4}(?:\s*[+-]\s*\d{1,4})?/i,
+  );
+  return match ? match[0] : null;
+}
+
+/**
+ * Step 7.2: roll the card's damage formula once for a Basic Save card.
+ * Every target of one spell shares this roll, exactly like PF2e.
+ */
+function rollCardDamage(card) {
+  if (!card || !card.damageFormula) {
+    return null;
+  }
+  const formula = extractDamageFormula(card.damageFormula);
+  if (!formula) {
+    return null;
+  }
+  try {
+    const rolled = Damage.rollDamage({
+      formula: formula,
+      type: card.damageType || "untyped",
+    });
+    return {
+      total: Math.min(MAX_DAMAGE_TOTAL, Math.max(0, rolled.total)),
+      type: rolled.type || card.damageType || "untyped",
+      traits: normalizeChatDamageTraits(card.damageTraits),
+    };
+  } catch (error) {
+    return null;
+  }
+}
+
+/**
+ * Step 7.2: normalize a Basic Save request sent by a chat card.
+ *
+ * `{ kind: "save", saveType, dc, basic, damage, targets: [{ tokenId, actorId,
+ * name, modifier }] }`.
+ */
+function normalizeSaveRollRequest(raw, card) {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    return null;
+  }
+  if (trimChatCardText(raw.kind, 32).toLowerCase() !== "save") {
+    return null;
+  }
+
+  const save = normalizeChatSave(raw, card);
+  if (!save) {
+    return null;
+  }
+
+  const targets = [];
+  if (Array.isArray(raw.targets)) {
+    for (const entry of raw.targets.slice(0, MAX_ATTACK_TARGETS)) {
+      if (entry === null || typeof entry !== "object" || Array.isArray(entry)) {
+        continue;
+      }
+      const modifier = Number(entry.modifier);
+      targets.push({
+        tokenId: trimChatCardText(entry.tokenId, 80) || null,
+        actorId: trimChatCardText(entry.actorId, 200) || null,
+        name: trimChatCardText(entry.name, 200) || "Target",
+        modifier: Number.isFinite(modifier)
+          ? Math.max(-99, Math.min(99, Math.trunc(modifier)))
+          : 0,
+      });
+    }
+  }
+
+  if (targets.length === 0) {
+    return null;
+  }
+
+  return {
+    kind: "save",
+    saveType: save.type,
+    dc: save.dc,
+    basic: save.basic,
+    damage: normalizeChatDamage(raw.damage, null, card),
+    card: card,
+    targets: targets,
+  };
+}
+
+/** Phase 10.3: canonical degree → outcome/multiplier tables used after an adjustment. */
+const SAVE_DEGREE_OUTCOMES = Object.freeze([
+  "critFailure",
+  "failure",
+  "success",
+  "critSuccess",
+]);
+const SAVE_DEGREE_MULTIPLIERS = Object.freeze([2, 1, 0.5, 0]);
+
+/**
+ * Step 7.2 / Phase 10.3: server-authoritative save resolution.
+ *
+ * The server owns the d20, rolls the card damage once, then grades each target
+ * through `Rules.DamageApplication.resolveBasicSave`. When the target has a
+ * directory actor with `AdjustDegreeOfSuccess` rules (Evasion, Juggernaut,
+ * Resolve...), the target's own items adjust the degree before the outcome and
+ * damage multiplier are derived.
+ */
+function buildSaveRollData(request, session) {
+  if (!request) {
+    return null;
+  }
+  const damage = request.damage || rollCardDamage(request.card);
+  const rawDamage = damage ? damage.total : 0;
+  const actorEntries =
+    session && session.directories && session.directories.actors
+      ? session.directories.actors.entries
+      : [];
+  const targets = request.targets.map(function (target) {
+    const d20 = 1 + Math.floor(Math.random() * 20);
+    const total = d20 + target.modifier;
+    const resolved = DamageApplication.resolveBasicSave({
+      d20: d20,
+      total: total,
+      dc: request.dc,
+      rawDamage: rawDamage,
+    });
+
+    let degree = resolved.degree;
+    let degreeAdjusted = false;
+    let adjustReasons = [];
+    const targetActor =
+      target.actorId === null
+        ? null
+        : actorEntries.find(function (entry) {
+            return entry && entry.id === target.actorId;
+          }) || null;
+    if (targetActor) {
+      const adjustments = EndOfTurnAndRolls.collectDegreeAdjustments(
+        targetActor,
+        request.saveType,
+      );
+      const applied = EndOfTurnAndRolls.applyDegreeAdjustments(
+        degree,
+        adjustments,
+      );
+      degree = applied.degree;
+      degreeAdjusted = applied.adjusted;
+      adjustReasons = applied.reasons;
+    }
+
+    const result = {
+      tokenId: target.tokenId,
+      actorId: target.actorId,
+      name: target.name,
+      modifier: target.modifier,
+      d20: d20,
+      total: total,
+      degree: degree,
+      outcomeKey: SAVE_DEGREE_OUTCOMES[degree],
+      multiplier: request.basic ? SAVE_DEGREE_MULTIPLIERS[degree] : null,
+      scaledDamage: request.basic
+        ? Math.floor(rawDamage * SAVE_DEGREE_MULTIPLIERS[degree])
+        : null,
+    };
+    if (degreeAdjusted) {
+      result.degreeAdjusted = true;
+      result.adjustReasons = adjustReasons.slice();
+    }
+    return result;
+  });
+
+  return {
+    type: "save",
+    saveType: request.saveType,
+    dc: request.dc,
+    basic: request.basic,
+    damage: damage,
+    targets: targets,
   };
 }
 
@@ -746,6 +2033,9 @@ function maskChatMessage(message) {
     text: "",
     image: null,
     card: null,
+    rollData: null,
+    damage: null,
+    save: null,
     hidden: true,
     dice: message.dice
       ? {
@@ -754,6 +2044,8 @@ function maskChatMessage(message) {
           sides: message.dice.sides,
           modifier: message.dice.modifier,
           rolls: [],
+          keep: message.dice.keep,
+          keptIndex: null,
           total: null,
           hidden: true,
         }
@@ -765,6 +2057,9 @@ function cloneChatMessage(message) {
   return Object.assign({}, message, {
     author: Object.assign({}, message.author),
     card: message.card ? Object.assign({}, message.card) : null,
+    rollData: message.rollData ? clonePlainData(message.rollData) : null,
+    damage: message.damage ? clonePlainData(message.damage) : null,
+    save: message.save ? clonePlainData(message.save) : null,
     dice: message.dice ? Object.assign({}, message.dice, {
       rolls: message.dice.rolls.slice(),
     }) : null,
@@ -828,6 +2123,16 @@ class EncounterSession {
     this._logSequence = 0;
 
     /**
+     * Step 7.1: token targeting by member.
+     * `{ [memberId]: [tokenId, ...] }`. Targets are per-room presentation
+     * state: they are broadcast with the snapshot and never enter the combat
+     * log. Token deletions prune them automatically.
+     *
+     * @type {Record<string, string[]>}
+     */
+    this.targetsByUser = Object.create(null);
+
+    /**
      * Chat history (Step 4.4). Messages are filtered per viewer on the way out,
      * so the raw log can keep secret text and dice results for the GM/author.
      *
@@ -866,6 +2171,10 @@ class EncounterSession {
     // Step 4.8.5: actor-linked scene tokens get their own id sequence so a
     // reload never reuses an id that is already in session.json.
     this._sceneTokenSequence = 0;
+    // Step 6.9: surface ids follow the same persistence rule.
+    this._surfaceSequence = 0;
+    // Step 8.2: measured template ids share the same persistence contract.
+    this._templateSequence = 0;
 
     /**
      * Persistence (Step 4.7). When a data file is configured every directory
@@ -941,6 +2250,16 @@ class EncounterSession {
       return false;
     }
     this.members.delete(memberId);
+    if (this.targetsByUser[memberId]) {
+      delete this.targetsByUser[memberId];
+      this._emitTargetsUpdate({
+        sessionId: this.id,
+        sceneId: this.activeSceneId,
+        targetsByUser: this.getTargetsByUser(),
+        sourceMemberId: memberId,
+        reason: "member-left",
+      });
+    }
     // The persistent profile stays in `profiles`; only the live roster entry
     // disappears. This is what lets the lobby list accounts after F5.
     const hadUser = this.users.delete(memberId);
@@ -1242,6 +2561,8 @@ class EncounterSession {
         journalPage: this._journalPageSequence,
         chat: this._chatSequence,
         sceneToken: this._sceneTokenSequence,
+        surface: this._surfaceSequence,
+        template: this._templateSequence,
         profile: this._profileSequence,
       },
     };
@@ -1477,6 +2798,39 @@ class EncounterSession {
       Number.isInteger(sequences.sceneToken) ? sequences.sceneToken : 0,
       maxSequenceFrom(tokenIds, /^token-(\d+)$/),
     );
+    // Step 6.9: recover the surface counter from every persisted scene canvas.
+    const surfaceIds = [];
+    for (const surface of Array.isArray(this.baseSceneCanvas.surfaces)
+      ? this.baseSceneCanvas.surfaces
+      : []) {
+      surfaceIds.push(surface && surface.id);
+    }
+    for (const scene of this.directories.scenes.entries) {
+      for (const surface of Array.isArray(scene.surfaces) ? scene.surfaces : []) {
+        surfaceIds.push(surface && surface.id);
+      }
+    }
+    this._surfaceSequence = Math.max(
+      Number.isInteger(sequences.surface) ? sequences.surface : 0,
+      maxSequenceFrom(surfaceIds, /^surface-(\d+)$/),
+    );
+    // Step 8.2: recover the measured-template counter from every persisted
+    // scene canvas (scenes and the base scene).
+    const templateIds = [];
+    for (const template of Array.isArray(this.baseSceneCanvas.templates)
+      ? this.baseSceneCanvas.templates
+      : []) {
+      templateIds.push(template && template.id);
+    }
+    for (const scene of this.directories.scenes.entries) {
+      for (const template of Array.isArray(scene.templates) ? scene.templates : []) {
+        templateIds.push(template && template.id);
+      }
+    }
+    this._templateSequence = Math.max(
+      Number.isInteger(sequences.template) ? sequences.template : 0,
+      maxSequenceFrom(templateIds, /^template-(\d+)$/),
+    );
     this._profileSequence = Math.max(
       Number.isInteger(sequences.profile) ? sequences.profile : 0,
       maxSequenceFrom(
@@ -1557,18 +2911,30 @@ class EncounterSession {
    * @param {{name?:string,color?:string,sortMode?:string}} data
    */
   createFolder(kind, data) {
-    const normalized = this._requireDirectory(kind);
     const input =
       data !== null && typeof data === "object" && !Array.isArray(data) ? data : {};
-    const name =
-      asNonEmptyString(input.name) !== null
-        ? asNonEmptyString(input.name).slice(0, MAX_DIRECTORY_NAME_LENGTH)
+    return this.createDirectoryFolder(kind, input.name, input.color, input.sortMode);
+  }
+
+  /** Create a folder while retaining the legacy object-shaped createFolder API. */
+  createDirectoryFolder(kind, name, color, sortMode) {
+    const normalized = this._requireDirectory(kind);
+    // Also accept the old object shape for direct callers during migration.
+    if (name !== null && typeof name === "object" && !Array.isArray(name)) {
+      const input = name;
+      name = input.name;
+      color = input.color;
+      sortMode = input.sortMode;
+    }
+    const folderName =
+      asNonEmptyString(name) !== null
+        ? asNonEmptyString(name).slice(0, MAX_DIRECTORY_NAME_LENGTH)
         : "Новая папка";
     const folder = {
       id: "folder-" + normalized + "-" + (this._folderSequence + 1),
-      name: name,
-      color: normalizeHexColor(input.color) || DEFAULT_FOLDER_COLOR,
-      sortMode: input.sortMode === "manual" ? "manual" : "alpha",
+      name: folderName,
+      color: normalizeHexColor(color),
+      sortMode: sortMode === "alpha" ? "alpha" : "manual",
       createdAt: new Date().toISOString(),
     };
     this._folderSequence += 1;
@@ -1576,6 +2942,108 @@ class EncounterSession {
     this._emitDirectoriesUpdate();
     this._scheduleSave();
     return clonePlainData(folder);
+  }
+
+  /** Update a directory folder's editable metadata (name, color, sort mode). */
+  updateDirectoryFolder(kind, folderId, patch) {
+    const normalized = this._requireDirectory(kind);
+    const id = asNonEmptyString(folderId);
+    if (!id) throw new TypeError("Folder id is required.");
+    const folder = this.directories[normalized].folders.find((item) => item.id === id);
+    if (!folder) throw new RangeError("Unknown folder: " + id + ".");
+    const input =
+      patch !== null && typeof patch === "object" && !Array.isArray(patch)
+        ? patch
+        : {};
+    if (Object.prototype.hasOwnProperty.call(input, "name")) {
+      const nextName = asNonEmptyString(input.name);
+      if (!nextName) throw new TypeError("Folder name cannot be empty.");
+      folder.name = nextName.slice(0, MAX_DIRECTORY_NAME_LENGTH);
+    }
+    if (Object.prototype.hasOwnProperty.call(input, "color")) {
+      folder.color = input.color === null ? null : normalizeHexColor(input.color);
+    }
+    if (Object.prototype.hasOwnProperty.call(input, "sortMode")) {
+      folder.sortMode = input.sortMode === "manual" ? "manual" : "alpha";
+    }
+    this._scheduleSave();
+    this._emitDirectoriesUpdate();
+    return clonePlainData(folder);
+  }
+
+  /** Persist an explicit ordering of folders and/or entries within a directory. */
+  reorderDirectory(kind, payload) {
+    const normalized = this._requireDirectory(kind);
+    const input =
+      payload !== null && typeof payload === "object" && !Array.isArray(payload)
+        ? payload
+        : {};
+    const directory = this.directories[normalized];
+    const reorderByIds = (current, ids) => {
+      const byId = new Map(current.map((item) => [item.id, item]));
+      const ordered = [];
+      const seen = new Set();
+      for (const rawId of ids) {
+        const id = typeof rawId === "string" ? rawId : "";
+        if (byId.has(id) && !seen.has(id)) {
+          ordered.push(byId.get(id));
+          seen.add(id);
+        }
+      }
+      return ordered.concat(current.filter((item) => !seen.has(item.id)));
+    };
+
+    if (Array.isArray(input.folderIds)) {
+      directory.folders = reorderByIds(directory.folders, input.folderIds);
+    }
+
+    if (input.moveEntry && typeof input.moveEntry === "object") {
+      const move = input.moveEntry;
+      const entryId = asNonEmptyString(move.entryId);
+      const currentIndex = directory.entries.findIndex((entry) => entry.id === entryId);
+      if (currentIndex === -1) {
+        throw new RangeError("Unknown " + normalized + " entry: " + String(entryId) + ".");
+      }
+      const entry = directory.entries[currentIndex];
+      const requestedFolderId =
+        typeof move.targetFolderId === "string" ? move.targetFolderId : null;
+      const targetFolderId = requestedFolderId && directory.folders.some(
+        (folder) => folder.id === requestedFolderId,
+      ) ? requestedFolderId : null;
+      const originalTargetEntries = directory.entries.filter(
+        (candidate) => (candidate.folderId || null) === targetFolderId,
+      );
+      const fromIndex = originalTargetEntries.findIndex(
+        (candidate) => candidate.id === entryId,
+      );
+      directory.entries.splice(currentIndex, 1);
+      entry.folderId = targetFolderId;
+      const groupIndexes = [];
+      directory.entries.forEach((candidate, index) => {
+        if ((candidate.folderId || null) === targetFolderId) groupIndexes.push(index);
+      });
+      let insertIndex = Math.max(
+        0,
+        Math.min(
+          groupIndexes.length + (fromIndex === -1 ? 0 : 1),
+          Math.trunc(Number(move.targetIndex) || 0),
+        ),
+      );
+      if (fromIndex !== -1 && fromIndex < insertIndex) insertIndex -= 1;
+      insertIndex = Math.max(0, Math.min(groupIndexes.length, insertIndex));
+      const insertAt = insertIndex >= groupIndexes.length
+        ? (groupIndexes.length > 0 ? groupIndexes[groupIndexes.length - 1] + 1 : directory.entries.length)
+        : groupIndexes[insertIndex];
+      directory.entries.splice(insertAt, 0, entry);
+    }
+
+    if (Array.isArray(input.entryIds)) {
+      directory.entries = reorderByIds(directory.entries, input.entryIds);
+    }
+
+    this._scheduleSave();
+    this._emitDirectoriesUpdate();
+    return this.getDirectories({ includeFog: false })[normalized];
   }
 
   /**
@@ -1610,12 +3078,7 @@ class EncounterSession {
         typeof input.img === "string" && input.img.trim() !== ""
           ? input.img.trim()
           : null;
-      // Step 6.3: persisted scene configuration.
-      entry.gridSize = normalizeSceneGridSize(
-        input.gridSize === undefined ? DEFAULT_SCENE_GRID_SIZE : input.gridSize,
-      );
-      entry.backgroundColor =
-        normalizeHexColor(input.backgroundColor) || DEFAULT_SCENE_BACKGROUND;
+      Object.assign(entry, normalizeSceneSettings(input));
       // Step 6.8: duplicating/importing a scene carries its canvas arrays.
       // Empty input keeps the previous behaviour (a fresh scene).
       const canvas = sanitizeSceneCanvas(input);
@@ -1623,9 +3086,20 @@ class EncounterSession {
       entry.drawings = canvas.drawings;
       entry.lights = canvas.lights;
       entry.tokens = canvas.tokens;
+      entry.surfaces = canvas.surfaces;
+      entry.templates = canvas.templates;
     } else if (normalized === "actors") {
+      // Phase 9.2: the Actors directory now also stores hazards. Imported
+      // Bestiary documents keep their `system` and `items` verbatim.
+      const requestedActorType = String(
+        input.actorType || input.type || "character",
+      ).toLowerCase();
       entry.actorType =
-        input.actorType === "npc" || input.type === "npc" ? "npc" : "character";
+        requestedActorType === "npc"
+          ? "npc"
+          : requestedActorType === "hazard"
+            ? "hazard"
+            : "character";
       entry.level = Number.isFinite(Number(input.level))
         ? Math.trunc(Number(input.level))
         : 1;
@@ -1659,6 +3133,51 @@ class EncounterSession {
     }
 
     this.directories[normalized].entries.push(entry);
+    this._emitDirectoriesUpdate();
+    this._scheduleSave();
+    return clonePlainData(entry);
+  }
+
+  /** Update an authored item while retaining fields omitted by the editor. */
+  updateDirectoryItem(itemId, patch) {
+    const id = asNonEmptyString(itemId);
+    if (!id) {
+      throw new TypeError("Item id is required.");
+    }
+    const entry = this.directories.items.entries.find((item) => item.id === id);
+    if (!entry) {
+      throw new RangeError("Unknown items entry: " + id + ".");
+    }
+    const input =
+      patch !== null && typeof patch === "object" && !Array.isArray(patch)
+        ? patch
+        : {};
+    const allowed = ["name", "itemType", "level", "img", "description", "traits"];
+    for (const key of allowed) {
+      if (!Object.prototype.hasOwnProperty.call(input, key)) continue;
+      if (key === "name") {
+        const name = asNonEmptyString(input.name);
+        if (!name) throw new TypeError("Item name cannot be empty.");
+        entry.name = name.slice(0, MAX_DIRECTORY_NAME_LENGTH);
+      } else if (key === "itemType") {
+        const itemType = asNonEmptyString(input.itemType);
+        if (itemType) entry.itemType = itemType.slice(0, 60);
+      } else if (key === "level") {
+        const level = Number(input.level);
+        entry.level = Number.isFinite(level) ? Math.trunc(level) : 0;
+      } else if (key === "img") {
+        entry.img = typeof input.img === "string" && input.img.trim() ? input.img.trim() : null;
+      } else if (key === "description") {
+        entry.description = typeof input.description === "string" ? input.description : "";
+      } else if (key === "traits") {
+        entry.traits = Array.isArray(input.traits)
+          ? input.traits.filter((trait) => typeof trait === "string").map((trait) => trait.trim()).filter(Boolean).slice(0, 100)
+          : [];
+      }
+    }
+    if (Object.prototype.hasOwnProperty.call(input, "system")) {
+      entry.system = sanitizeActorSystem(input.system);
+    }
     this._emitDirectoriesUpdate();
     this._scheduleSave();
     return clonePlainData(entry);
@@ -1880,7 +3399,15 @@ class EncounterSession {
     }
     const scene = this._findSceneEntry(id);
     if (!scene) {
-      return { sceneId: id, walls: [], drawings: [], lights: [], tokens: [] };
+      return {
+        sceneId: id,
+        walls: [],
+        drawings: [],
+        lights: [],
+        tokens: [],
+        surfaces: [],
+        templates: [],
+      };
     }
     const canvas = sanitizeSceneCanvas(scene);
     return {
@@ -1889,6 +3416,8 @@ class EncounterSession {
       drawings: canvas.drawings,
       lights: canvas.lights,
       tokens: canvas.tokens,
+      surfaces: canvas.surfaces,
+      templates: canvas.templates,
     };
   }
 
@@ -1897,31 +3426,29 @@ class EncounterSession {
    * (`null`) has no directory entry and reports the defaults.
    *
    * @param {string|null} sceneId
-   * @returns {{id:string|null,name:string,img:string|null,gridSize:number,backgroundColor:string}}
+   * @returns {object} normalized Foundry-style scene settings
    */
   getSceneSettings(sceneId) {
     const id =
       typeof sceneId === "string" && sceneId.trim() !== "" ? sceneId : null;
     const scene = id === null ? null : this._findSceneEntry(id);
-    if (!scene) {
+    if (!scene && id !== null) {
       return {
         id: id,
         name: id === null ? "Базовая сцена" : "Сцена",
         img: null,
-        gridSize: DEFAULT_SCENE_GRID_SIZE,
-        backgroundColor: DEFAULT_SCENE_BACKGROUND,
+        ...normalizeSceneSettings(),
       };
     }
+    const source = scene || this.baseSceneCanvas;
     return {
       id: id,
-      name: scene.name,
+      name: scene ? scene.name : "Базовая сцена",
       img:
-        typeof scene.img === "string" && scene.img.trim() !== ""
-          ? scene.img.trim()
+        typeof source.img === "string" && source.img.trim() !== ""
+          ? source.img.trim()
           : null,
-      gridSize: normalizeSceneGridSize(scene.gridSize),
-      backgroundColor:
-        normalizeHexColor(scene.backgroundColor) || DEFAULT_SCENE_BACKGROUND,
+      ...normalizeSceneSettings(source),
     };
   }
 
@@ -1947,6 +3474,9 @@ class EncounterSession {
     const input =
       data !== null && typeof data === "object" && !Array.isArray(data) ? data : {};
 
+    if (typeof input.name === "string" && input.name.trim() !== "") {
+      scene.name = input.name.trim().slice(0, MAX_DIRECTORY_NAME_LENGTH);
+    }
     if (input.img !== undefined) {
       const image =
         typeof input.img === "string" && input.img.trim() !== ""
@@ -1954,18 +3484,21 @@ class EncounterSession {
           : null;
       scene.img = image;
     }
-    if (input.gridSize !== undefined) {
-      scene.gridSize = normalizeSceneGridSize(input.gridSize);
-    }
-    if (input.backgroundColor !== undefined) {
-      scene.backgroundColor =
-        normalizeHexColor(input.backgroundColor) || DEFAULT_SCENE_BACKGROUND;
-    }
+    Object.assign(scene, normalizeSceneSettings(input, normalizeSceneSettings(scene)));
 
     this._emitDirectoriesUpdate();
     this._scheduleSave();
     const settings = this.getSceneSettings(id);
     settings.sourceMemberId = sourceMemberId || null;
+    if (id === this.activeSceneId) {
+      this._emitSceneActivated({
+        sessionId: this.id,
+        activeSceneId: id,
+        canvas: this.getSceneCanvas(id),
+        scene: this.getSceneSettings(id),
+        fogExploration: this.getSceneFogCollection(id),
+      });
+    }
     return settings;
   }
 
@@ -2026,6 +3559,17 @@ class EncounterSession {
       typeof sceneId === "string" && sceneId.trim() !== "" ? sceneId : null;
     this.activeSceneId = id !== null && this._findSceneEntry(id) ? id : null;
     const canvas = this.getSceneCanvas(this.activeSceneId);
+    // Step 7.1: token ids are scene-scoped, so switching scenes drops target
+    // records that do not exist on the newly active canvas.
+    if (this._pruneTargetsForCanvas(this.activeSceneId)) {
+      this._emitTargetsUpdate({
+        sessionId: this.id,
+        sceneId: this.activeSceneId,
+        targetsByUser: this.getTargetsByUser(),
+        sourceMemberId: null,
+        reason: "scene-activated",
+      });
+    }
     this._emitSceneActivated({
       sessionId: this.id,
       activeSceneId: this.activeSceneId,
@@ -2047,7 +3591,11 @@ class EncounterSession {
     const canvas = sanitizeSceneCanvas(canvasData);
 
     if (id === null) {
-      this.baseSceneCanvas = canvas;
+      this.baseSceneCanvas = Object.assign(
+        {},
+        canvas,
+        normalizeSceneSettings(this.baseSceneCanvas),
+      );
     } else {
       const scene = this._findSceneEntry(id);
       if (!scene) {
@@ -2057,6 +3605,8 @@ class EncounterSession {
       scene.drawings = canvas.drawings;
       scene.lights = canvas.lights;
       scene.tokens = canvas.tokens;
+      scene.surfaces = canvas.surfaces;
+      scene.templates = canvas.templates;
     }
 
     this._scheduleSave();
@@ -2067,7 +3617,435 @@ class EncounterSession {
       sourceMemberId: sourceMemberId || null,
     };
     this._emitSceneCanvasUpdate(payload);
+
+    // Step 7.1: deleting a token from the scene clears it from every
+    // member's target list. Other scenes are unaffected.
+    if (id === this.activeSceneId && this._pruneTargetsForCanvas(id)) {
+      this._emitTargetsUpdate({
+        sessionId: this.id,
+        sceneId: id,
+        targetsByUser: this.getTargetsByUser(),
+        sourceMemberId: sourceMemberId || null,
+        reason: "tokens-changed",
+      });
+    }
     return payload.canvas;
+  }
+
+  // -------------------------------------------------------- targets (7.1)
+
+  /** JSON-safe copy of the per-member target lists. */
+  getTargetsByUser() {
+    const result = {};
+    for (const memberId of Object.keys(this.targetsByUser)) {
+      const ids = this.targetsByUser[memberId];
+      if (Array.isArray(ids) && ids.length > 0) {
+        result[memberId] = ids.slice();
+      }
+    }
+    return result;
+  }
+
+  /**
+   * Replace the target list of one member.
+   *
+   * A token may be targeted by several players; each member owns their own
+   * list. `[]` clears the member's targets. The updated room map is broadcast
+   * through `room:targets-update` and also rides along in `snapshot()`.
+   *
+   * @param {string} memberId
+   * @param {string[]} tokenIds
+   * @param {string} [sourceMemberId]
+   * @returns {Record<string, string[]>} the complete room map
+   */
+  setTargets(memberId, tokenIds, sourceMemberId) {
+    if (!this.members.has(memberId)) {
+      throw new RangeError("Unknown member: " + String(memberId) + ".");
+    }
+
+    const ids = [];
+    const seen = new Set();
+    if (Array.isArray(tokenIds)) {
+      for (const raw of tokenIds.slice(0, MAX_TARGETS_PER_USER)) {
+        const id = trimChatCardText(raw, 80);
+        if (id === "" || seen.has(id)) {
+          continue;
+        }
+        seen.add(id);
+        ids.push(id);
+      }
+    }
+
+    if (ids.length === 0) {
+      delete this.targetsByUser[memberId];
+    } else {
+      this.targetsByUser[memberId] = ids;
+    }
+
+    const targetsByUser = this.getTargetsByUser();
+    this._emitTargetsUpdate({
+      sessionId: this.id,
+      sceneId: this.activeSceneId,
+      targetsByUser: targetsByUser,
+      sourceMemberId: sourceMemberId || memberId,
+    });
+    return targetsByUser;
+  }
+
+  /**
+   * Drop target ids that no longer exist on the given scene canvas. Called
+   * after a canvas replacement (token deleted) and on scene activation.
+   *
+   * @param {string|null} sceneId
+   * @returns {boolean} whether anything was pruned
+   */
+  _pruneTargetsForCanvas(sceneId) {
+    const canvas = this.getSceneCanvas(sceneId);
+    const valid = new Set(
+      (Array.isArray(canvas.tokens) ? canvas.tokens : [])
+        .map(function (token) {
+          if (!token || typeof token !== "object") {
+            return null;
+          }
+          if (typeof token.id === "string" && token.id !== "") {
+            return token.id;
+          }
+          // Legacy combatant-position records are keyed by `combatantId`.
+          return typeof token.combatantId === "string" && token.combatantId !== ""
+            ? token.combatantId
+            : null;
+        })
+        .filter(function (id) {
+          return id !== null;
+        }),
+    );
+
+    let changed = false;
+    for (const memberId of Object.keys(this.targetsByUser)) {
+      const current = this.targetsByUser[memberId];
+      const filtered = current.filter(function (id) {
+        return valid.has(id);
+      });
+      if (filtered.length === current.length) {
+        continue;
+      }
+      changed = true;
+      if (filtered.length === 0) {
+        delete this.targetsByUser[memberId];
+      } else {
+        this.targetsByUser[memberId] = filtered;
+      }
+    }
+    return changed;
+  }
+
+  /**
+   * Drop one token id from every member's target list (legacy combatant
+   * tokens are removed through `room:remove-combatant`, not a canvas update).
+   *
+   * @param {string} tokenId
+   * @returns {boolean} whether anything was pruned
+   */
+  _pruneTargetId(tokenId) {
+    if (typeof tokenId !== "string" || tokenId === "") {
+      return false;
+    }
+    let changed = false;
+    for (const memberId of Object.keys(this.targetsByUser)) {
+      const current = this.targetsByUser[memberId];
+      const filtered = current.filter(function (id) {
+        return id !== tokenId;
+      });
+      if (filtered.length === current.length) {
+        continue;
+      }
+      changed = true;
+      if (filtered.length === 0) {
+        delete this.targetsByUser[memberId];
+      } else {
+        this.targetsByUser[memberId] = filtered;
+      }
+    }
+    return changed;
+  }
+
+  /** Target broadcasts are UI metadata: never pollute the combat log. */
+  _emitTargetsUpdate(payload) {
+    for (const listener of this._listeners) {
+      try {
+        listener("room:targets-update", payload);
+      } catch (error) {
+        // A broken presentation listener must not interrupt the room.
+      }
+    }
+  }
+
+  // -------------------------------------------------------- surfaces (6.9)
+
+  /** Live (mutable) surface array for a scene; `null` targets the base scene. */
+  _getSurfaceList(sceneId) {
+    const id =
+      typeof sceneId === "string" && sceneId.trim() !== "" ? sceneId : null;
+    if (id === null) {
+      if (!Array.isArray(this.baseSceneCanvas.surfaces)) {
+        this.baseSceneCanvas.surfaces = [];
+      }
+      return this.baseSceneCanvas.surfaces;
+    }
+    const scene = this._findSceneEntry(id);
+    if (!scene) {
+      throw new RangeError("Unknown scene: " + String(sceneId) + ".");
+    }
+    if (!Array.isArray(scene.surfaces)) {
+      scene.surfaces = [];
+    }
+    return scene.surfaces;
+  }
+
+  /**
+   * Step 6.9: add one grid-aligned terrain/effect rectangle. The client may
+   * provide its local `surface-<n>` id; the server keeps it when unique and
+   * otherwise assigns the next persisted sequence. A `room:scene-canvas-update`
+   * broadcast keeps every client's canvas in sync without re-rendering React.
+   */
+  createSurface(sceneId, surfaceData, sourceMemberId) {
+    const id =
+      typeof sceneId === "string" && sceneId.trim() !== "" ? sceneId : null;
+    const surfaces = this._getSurfaceList(id);
+    const surface = sanitizeSurface(surfaceData || {});
+    if (!surface) {
+      throw new TypeError("Unsupported surface type.");
+    }
+    if (
+      surface.id === "" ||
+      surfaces.some(function (entry) {
+        return entry.id === surface.id;
+      })
+    ) {
+      this._surfaceSequence += 1;
+      surface.id = "surface-" + this._surfaceSequence;
+    } else {
+      const match = /^surface-(\d+)$/.exec(surface.id);
+      if (match) {
+        this._surfaceSequence = Math.max(
+          this._surfaceSequence,
+          Number.parseInt(match[1], 10),
+        );
+      }
+    }
+
+    surfaces.push(surface);
+    this._scheduleSave();
+    this._emitSceneCanvasUpdate({
+      sessionId: this.id,
+      sceneId: id,
+      canvas: this.getSceneCanvas(id),
+      sourceMemberId: sourceMemberId || null,
+      reason: "surface-created",
+      surface: clonePlainData(surface),
+    });
+    return clonePlainData(surface);
+  }
+
+  /** Replace one surface (damage formula/type, geometry) by id. */
+  updateSurface(sceneId, surfaceData, sourceMemberId) {
+    const id =
+      typeof sceneId === "string" && sceneId.trim() !== "" ? sceneId : null;
+    const surfaces = this._getSurfaceList(id);
+    const patch = sanitizeSurface(surfaceData || {});
+    if (!patch || patch.id === "") {
+      throw new TypeError("A surface id is required.");
+    }
+    const index = surfaces.findIndex(function (entry) {
+      return entry.id === patch.id;
+    });
+    if (index === -1) {
+      throw new RangeError("Unknown surface: " + patch.id + ".");
+    }
+    surfaces[index] = patch;
+    this._scheduleSave();
+    this._emitSceneCanvasUpdate({
+      sessionId: this.id,
+      sceneId: id,
+      canvas: this.getSceneCanvas(id),
+      sourceMemberId: sourceMemberId || null,
+      reason: "surface-updated",
+      surface: clonePlainData(patch),
+    });
+    return clonePlainData(patch);
+  }
+
+  /**
+   * Remove one surface, or every surface when `surfaceId` is empty/null.
+   * Returns the number of removed rectangles.
+   */
+  deleteSurface(sceneId, surfaceId, sourceMemberId) {
+    const id =
+      typeof sceneId === "string" && sceneId.trim() !== "" ? sceneId : null;
+    const surfaces = this._getSurfaceList(id);
+    let removed = 0;
+    if (typeof surfaceId === "string" && surfaceId.trim() !== "") {
+      const index = surfaces.findIndex(function (entry) {
+        return entry.id === surfaceId.trim();
+      });
+      if (index !== -1) {
+        surfaces.splice(index, 1);
+        removed = 1;
+      }
+    } else {
+      removed = surfaces.length;
+      surfaces.length = 0;
+    }
+
+    if (removed > 0) {
+      this._scheduleSave();
+      this._emitSceneCanvasUpdate({
+        sessionId: this.id,
+        sceneId: id,
+        canvas: this.getSceneCanvas(id),
+        sourceMemberId: sourceMemberId || null,
+        reason: "surface-deleted",
+        surfaceId:
+          typeof surfaceId === "string" && surfaceId.trim() !== ""
+            ? surfaceId.trim()
+            : null,
+      });
+    }
+    return removed;
+  }
+
+  // ------------------------------------------------------- templates (8.2)
+
+  /** Live (mutable) template array for a scene; `null` targets the base scene. */
+  _getTemplateList(sceneId) {
+    const id =
+      typeof sceneId === "string" && sceneId.trim() !== "" ? sceneId : null;
+    if (id === null) {
+      if (!Array.isArray(this.baseSceneCanvas.templates)) {
+        this.baseSceneCanvas.templates = [];
+      }
+      return this.baseSceneCanvas.templates;
+    }
+    const scene = this._findSceneEntry(id);
+    if (!scene) {
+      throw new RangeError("Unknown scene: " + String(sceneId) + ".");
+    }
+    if (!Array.isArray(scene.templates)) {
+      scene.templates = [];
+    }
+    return scene.templates;
+  }
+
+  /**
+   * Step 8.2: persist one measured template and broadcast the complete scene
+   * canvas so every client repaints its Pixi `TemplateLayer` without a React
+   * re-render. The client-generated id is kept when unique; otherwise the
+   * server assigns the next `template-<n>` sequence.
+   */
+  createTemplate(sceneId, templateData, sourceMemberId) {
+    const id =
+      typeof sceneId === "string" && sceneId.trim() !== "" ? sceneId : null;
+    const templates = this._getTemplateList(id);
+    const template = sanitizeTemplate(templateData || {});
+    if (!template) {
+      throw new TypeError("Unsupported template shape.");
+    }
+    if (
+      template.id === "" ||
+      templates.some(function (entry) {
+        return entry.id === template.id;
+      })
+    ) {
+      this._templateSequence += 1;
+      template.id = "template-" + this._templateSequence;
+    } else {
+      const match = /^template-(\d+)$/.exec(template.id);
+      if (match) {
+        this._templateSequence = Math.max(
+          this._templateSequence,
+          Number.parseInt(match[1], 10),
+        );
+      }
+    }
+
+    templates.push(template);
+    this._scheduleSave();
+    this._emitSceneCanvasUpdate({
+      sessionId: this.id,
+      sceneId: id,
+      canvas: this.getSceneCanvas(id),
+      sourceMemberId: sourceMemberId || null,
+      reason: "template-created",
+      template: clonePlainData(template),
+    });
+    return clonePlainData(template);
+  }
+
+  /** Replace one measured template (origin, direction, range, color) by id. */
+  updateTemplate(sceneId, templateData, sourceMemberId) {
+    const id =
+      typeof sceneId === "string" && sceneId.trim() !== "" ? sceneId : null;
+    const templates = this._getTemplateList(id);
+    const patch = sanitizeTemplate(templateData || {});
+    if (!patch || patch.id === "") {
+      throw new TypeError("A template id is required.");
+    }
+    const index = templates.findIndex(function (entry) {
+      return entry.id === patch.id;
+    });
+    if (index === -1) {
+      throw new RangeError("Unknown template: " + patch.id + ".");
+    }
+    templates[index] = patch;
+    this._scheduleSave();
+    this._emitSceneCanvasUpdate({
+      sessionId: this.id,
+      sceneId: id,
+      canvas: this.getSceneCanvas(id),
+      sourceMemberId: sourceMemberId || null,
+      reason: "template-updated",
+      template: clonePlainData(patch),
+    });
+    return clonePlainData(patch);
+  }
+
+  /**
+   * Remove one measured template, or every template when `templateId` is
+   * empty/null. Returns the number of removed templates.
+   */
+  deleteTemplate(sceneId, templateId, sourceMemberId) {
+    const id =
+      typeof sceneId === "string" && sceneId.trim() !== "" ? sceneId : null;
+    const templates = this._getTemplateList(id);
+    let removed = 0;
+    if (typeof templateId === "string" && templateId.trim() !== "") {
+      const index = templates.findIndex(function (entry) {
+        return entry.id === templateId.trim();
+      });
+      if (index !== -1) {
+        templates.splice(index, 1);
+        removed = 1;
+      }
+    } else {
+      removed = templates.length;
+      templates.length = 0;
+    }
+
+    if (removed > 0) {
+      this._scheduleSave();
+      this._emitSceneCanvasUpdate({
+        sessionId: this.id,
+        sceneId: id,
+        canvas: this.getSceneCanvas(id),
+        sourceMemberId: sourceMemberId || null,
+        reason: "template-deleted",
+        templateId:
+          typeof templateId === "string" && templateId.trim() !== ""
+            ? templateId.trim()
+            : null,
+      });
+    }
+    return removed;
   }
 
   /**
@@ -2215,6 +4193,8 @@ class EncounterSession {
       img: actorImg,
       gridX: normalizeGridCoordinate(input.x),
       gridY: normalizeGridCoordinate(input.y),
+      elevation: normalizeTokenElevation(input.elevation),
+      hidden: Boolean(input.hidden),
     };
 
     if (sceneId === null) {
@@ -2440,6 +4420,94 @@ class EncounterSession {
     return author;
   }
 
+  /** Apply the canonical BAM automation to the authored directory actors. */
+  _applyBasicActionAutomations(memberId, rollData, card) {
+    const member = this.members.get(memberId);
+    if (!member) {
+      return;
+    }
+
+    const memberUser = this.users && this.users.get(memberId);
+    const getActor = (actorId) =>
+      typeof actorId === "string" && actorId !== ""
+        ? this.directories.actors.entries.find((entry) => entry && entry.id === actorId) || null
+        : null;
+    const canApplyToActor = (actor) =>
+      Boolean(
+        actor &&
+          this.getActorPermission(actor.id, memberId, member.role) >=
+            OWNERSHIP_LEVELS.OWNER,
+      );
+    const apply = (actor, spec) => {
+      if (!actor || !spec) {
+        return;
+      }
+      const applied = LinkedEffects.applyLinkedEffectToActor(actor, spec);
+      Object.assign(actor, applied.actor);
+      if (actor.actorType !== "npc" && actor.actorType !== "hazard") {
+        try {
+          actor.system = PrepareData.prepareActorData(actor).system;
+        } catch (error) {
+          // A malformed sheet must not prevent the BAM result from applying.
+        }
+      }
+      this._emitDirectoriesUpdate();
+      this._emitActorUpdate({
+        sessionId: this.id,
+        actorId: actor.id,
+        actor: clonePlainData(actor),
+      });
+      this._scheduleSave();
+    };
+
+    if (rollData && rollData.type === "basic-action") {
+      const seenSelfSlugs = new Set();
+      for (const target of Array.isArray(rollData.targets) ? rollData.targets : []) {
+        const spec = LinkedEffects.resolveBasicActionAutomation({
+          actionId: rollData.actionId,
+          outcomeKey: target && target.outcomeKey,
+        });
+        if (!spec) {
+          continue;
+        }
+        if (spec.target === "target") {
+          const targetActor = getActor(target.actorId);
+          if (targetActor) {
+            apply(targetActor, spec);
+          }
+          continue;
+        }
+
+        // A self-effect must only be written to an actor the sender can edit.
+        const requestedActorId =
+          (rollData.request && rollData.request.actorId) ||
+          (memberUser && memberUser.characterId) ||
+          null;
+        const actor = getActor(requestedActorId);
+        const key = actor && actor.id + ":" + spec.slug;
+        if (actor && canApplyToActor(actor) && !seenSelfSlugs.has(key)) {
+          seenSelfSlugs.add(key);
+          apply(actor, spec);
+        }
+      }
+    }
+
+    if (card && card.type === "basic-action-card") {
+      const spec = LinkedEffects.resolveBasicActionAutomation({
+        actionId: card.actionId,
+        outcomeKey: "summary",
+      });
+      if (spec) {
+        const actor =
+          getActor(card.actorId) ||
+          getActor(memberUser && memberUser.characterId);
+        if (canApplyToActor(actor)) {
+          apply(actor, spec);
+        }
+      }
+    }
+  }
+
   /**
    * Append a chat message and resolve an optional inline `/r NdX` command.
    *
@@ -2464,6 +4532,43 @@ class EncounterSession {
       text = text.replace(dice.command, "").trim();
     }
 
+    // Step 5.6 / 7.2: the client sends the card together with optional damage
+    // and save metadata. Both are validated before they reach the chat log.
+    const card = normalizeChatCard(input.card);
+
+    // Step 7.2: a Basic Save request is resolved server-side (the d20 and the
+    // shared damage roll stay authoritative), then rendered as a result card.
+    const saveRequest = normalizeSaveRollRequest(input.roll, card);
+    const saveRollData = buildSaveRollData(saveRequest, this);
+
+    // Phase 10.1: Basic Action Macros use the server-owned d20 and grade each
+    // targeted token against its own Fortitude/Reflex/Will/Perception DC.
+    const basicActionRequest =
+      saveRollData === null ? normalizeBasicActionRollRequest(input.roll) : null;
+    const basicActionRollData =
+      saveRollData === null
+        ? buildBasicActionRollData(basicActionRequest, dice)
+        : null;
+
+    // Step 7.1: the client sends the attacker/target snapshots with the attack
+    // macro; the server rolls the d20 and resolves the PF2e degree of success
+    // for every declared target.
+    const attackRequest =
+      saveRollData === null && basicActionRollData === null
+        ? normalizeAttackRollRequest(input.roll)
+        : null;
+    const rollData =
+      saveRollData !== null
+        ? saveRollData
+        : basicActionRollData !== null
+          ? basicActionRollData
+          : buildAttackRollData(attackRequest, dice);
+    const damage =
+      saveRollData === null
+        ? normalizeChatDamage(input.damage, dice, card)
+        : null;
+    const save = normalizeChatSave(input.save, card);
+
     const message = {
       id: "chat-" + (this._chatSequence + 1),
       timestamp: new Date().toISOString(),
@@ -2471,9 +4576,17 @@ class EncounterSession {
       text: text.trim(),
       image: normalizeChatImage(input.image),
       visibility: normalizeChatVisibility(input.visibility),
-      card: normalizeChatCard(input.card),
+      card: card,
+      damage: damage,
+      save: save,
       dice: dice,
+      rollData: rollData,
+      // Phase 10.4: a Hero Point reroll is a Fortune effect and may not be
+      // rerolled again; the marker survives persistence and masking.
+      heroPoint: input.heroPoint === true,
     };
+
+    this._applyBasicActionAutomations(memberId, rollData, card);
 
     this._chatSequence += 1;
     this.chatLog.push(message);
@@ -2678,6 +4791,16 @@ class EncounterSession {
     const removed = this.combatants.delete(combatantId);
     if (removed) {
       this._ensureEncounter();
+      // Step 7.1: a removed combatant token can no longer be targeted.
+      if (this._pruneTargetId(combatantId)) {
+        this._emitTargetsUpdate({
+          sessionId: this.id,
+          sceneId: this.activeSceneId,
+          targetsByUser: this.getTargetsByUser(),
+          sourceMemberId: null,
+          reason: "combatant-removed",
+        });
+      }
     }
     return removed;
   }
@@ -2706,12 +4829,523 @@ class EncounterSession {
 
   nextTurn(options) {
     this._requireEncounter();
+    // Phase 10.3: the OUTGOING combatant resolves its end-of-turn effects
+    // (Frightened decay and Persistent Damage) before the pointer moves.
+    const leaving =
+      this.encounter.started && this.encounter.activeCombatant
+        ? this.encounter.activeCombatant
+        : null;
+    const endOfTurnMessage = this._triggerEndOfTurnEffects(leaving);
+    // Phase 11.2: the outgoing combatant also resolves its `turn-end` effect
+    // durations before the pointer moves.
+    const turnEndTick = this._tickActorEffects(leaving, "turn-end");
     const result = this.encounter.nextTurn(options || {});
+    // Phase 11.2: the incoming combatant resolves its `turn-start` effect
+    // durations at the start of its turn.
+    const turnStartTick = this._tickActorEffects(
+      result && result.active,
+      "turn-start",
+    );
+    // Phase 11.4: the incoming combatant gains Fast Healing (or Regeneration)
+    // at the very start of its turn.
+    const fastHealing = this._triggerStartOfTurnFastHealing(
+      result && result.active,
+    );
+    if (fastHealing && result && typeof result === "object") {
+      result.fastHealing = fastHealing;
+    }
+    // Step 7.4: hazardous terrain fires at the start of the incoming turn.
+    const hazardMessage = this._triggerStartOfTurnSurfaceHazard(
+      result && result.active,
+    );
+    if (hazardMessage && result && typeof result === "object") {
+      result.surfaceHazard = hazardMessage;
+    }
+    // Phase 9.1: a dying combatant gets a Recovery Check reminder card at the
+    // start of their turn, with a button that resolves the flat d20.
+    const dyingMessage = this._triggerDyingRecoveryReminder(
+      result && result.active,
+    );
+    if (dyingMessage && result && typeof result === "object") {
+      result.dyingReminder = dyingMessage;
+    }
+    if (endOfTurnMessage && result && typeof result === "object") {
+      result.endOfTurn = endOfTurnMessage;
+    }
+    // Phase 11.2: signal the shell to rebroadcast chat when an effect expired.
+    if (result && typeof result === "object") {
+      const expired = (tick) =>
+        tick &&
+        tick.tick &&
+        Array.isArray(tick.tick.expiredEffects) &&
+        tick.tick.expiredEffects.length > 0;
+      result.effectsTicked = expired(turnEndTick) || expired(turnStartTick);
+    }
     if (this.encounter.over) {
       this.status = SESSION_STATUS.FINISHED;
       this._emit("room:finished", { sessionId: this.id });
     }
     return result;
+  }
+
+  /**
+   * Phase 10.3: resolve Frightened decay and Persistent Damage for the
+   * combatant whose turn is ending.
+   *
+   * Only the directory actor linked through `combatant.actorId` is touched:
+   * conditions are replaced by the core result, HP is reduced by the
+   * post-IWR persistent damage, and the Dying/Unconscious transition is
+   * synchronised through the shared recovery module. The room then posts one
+   * public `end-of-turn` card so every client sees the same tick.
+   */
+  _triggerEndOfTurnEffects(combatant) {
+    if (!combatant || typeof combatant !== "object") {
+      return null;
+    }
+    const actorId =
+      typeof combatant.actorId === "string" && combatant.actorId.trim() !== ""
+        ? combatant.actorId.trim()
+        : null;
+    if (!actorId) {
+      return null;
+    }
+    const actor = this.directories.actors.entries.find(function (entry) {
+      return entry && entry.id === actorId;
+    });
+    if (!actor || !actor.system) {
+      return null;
+    }
+
+    const tick = EndOfTurnAndRolls.resolveEndOfTurnEffects({
+      actor: actor,
+      rollFormulaFn: function (formula) {
+        try {
+          return Damage.rollDamage({ formula: formula }).total;
+        } catch (error) {
+          return 0;
+        }
+      },
+      rollD20Fn: function () {
+        return 1 + Math.floor(Math.random() * 20);
+      },
+      calculateDamageFn: DamageApplication.calculateDamageWithIWR,
+    });
+    if (!tick.changed) {
+      return null;
+    }
+
+    actor.system.conditions = tick.updatedConditions;
+
+    let hpTransition = null;
+    if (tick.totalDamage > 0) {
+      const hp = actor.system.attributes && actor.system.attributes.hp;
+      if (hp && Number.isFinite(Number(hp.value))) {
+        const prevHp = Math.max(0, Math.floor(Number(hp.value) || 0));
+        const nextHp = Math.max(0, prevHp - tick.totalDamage);
+        const state = PrepareData.readDyingState(actor.system);
+        hpTransition = DyingAndRecovery.evaluateHpTransition({
+          prevHp: prevHp,
+          newHp: nextHp,
+          isCritical: false,
+          currentDying: state.dying,
+          currentWounded: state.wounded,
+          currentDoomed: state.doomed,
+        });
+        hp.value = nextHp;
+        if (Number.isFinite(Number(hp.max)) && nextHp > Number(hp.max)) {
+          hp.value = Number(hp.max);
+        }
+        if (hpTransition.changed) {
+          PrepareData.synchronizeDyingConditions(actor.system, {
+            dying: hpTransition.newDying,
+            wounded: hpTransition.newWounded,
+            dead: hpTransition.dead,
+          });
+        }
+        // Keep the prepared HP mirror used by the token HP bar and HUD in sync.
+        if (
+          actor.system.derived &&
+          typeof actor.system.derived === "object" &&
+          actor.system.derived.hp &&
+          typeof actor.system.derived.hp === "object"
+        ) {
+          actor.system.derived.hp.value = hp.value;
+          if (Number.isFinite(Number(hp.max))) {
+            actor.system.derived.hp.max = Number(hp.max);
+          }
+        }
+        if (Number.isFinite(Number(combatant.currentHP))) {
+          combatant.currentHP = hp.value;
+        }
+      }
+    }
+
+    this._emitDirectoriesUpdate();
+    this._emitActorUpdate({
+      sessionId: this.id,
+      actorId: actor.id,
+      actor: clonePlainData(actor),
+    });
+    this._scheduleSave();
+
+    const name = actor.name || combatant.name || actorId;
+    return this._appendSystemChat({
+      text: "",
+      visibility: "public",
+      card: {
+        type: "end-of-turn",
+        actorId: actorId,
+        name: name,
+        endOfTurn: {
+          name: name,
+          actorId: actorId,
+          frightened: tick.frightenedChange,
+          persistent: tick.persistentResults.map(function (entry) {
+            return {
+              id: entry.id,
+              label: entry.label,
+              formula: entry.formula,
+              damageType: entry.damageType,
+              rawDamage: entry.rawDamage,
+              finalDamage: entry.finalDamage,
+              immune: entry.immune,
+              weaknessApplied: entry.weaknessApplied,
+              resistanceApplied: entry.resistanceApplied,
+              dc: entry.dc,
+              flatRoll: entry.flatRoll,
+              recovered: entry.recovered,
+            };
+          }),
+          totalDamage: tick.totalDamage,
+        },
+      },
+    });
+  }
+
+  /**
+   * Phase 11.2: tick timed `type: "effect"` durations for a combatant at a
+   * turn boundary (`turn-start` or `turn-end`). Expired effects are removed
+   * from `actor.items[]` (their rule bonuses vanish immediately), the actor is
+   * re-derived for character sheets, and every expiry posts a system notice.
+   */
+  _tickActorEffects(combatant, timing) {
+    if (!combatant || typeof combatant !== "object") {
+      return null;
+    }
+    const actorId =
+      typeof combatant.actorId === "string" && combatant.actorId.trim() !== ""
+        ? combatant.actorId.trim()
+        : null;
+    if (!actorId) {
+      return null;
+    }
+    const actor = this.directories.actors.entries.find(function (entry) {
+      return entry && entry.id === actorId;
+    });
+    if (!actor || !Array.isArray(actor.items)) {
+      return null;
+    }
+
+    const tick = EffectDuration.tickActorEffects({ actor: actor, timing: timing });
+    if (!tick.changed) {
+      return null;
+    }
+
+    actor.items = tick.updatedItems;
+    const expiredEffectIds = new Set(
+      (Array.isArray(tick.expiredEffects) ? tick.expiredEffects : [])
+        .map((effect) => effect && effect.id)
+        .filter((id) => typeof id === "string" && id !== ""),
+    );
+    if (expiredEffectIds.size > 0 && actor.system) {
+      const conditions = Array.isArray(actor.system.conditions)
+        ? actor.system.conditions
+        : [];
+      actor.system.conditions = conditions.filter(
+        (condition) => !expiredEffectIds.has(condition && condition.grantedByEffectId),
+      );
+    }
+
+    // Re-derive character sheets so expired FlatModifier/IWR/Aura rules stop
+    // contributing to the prepared statistics immediately.
+    if (actor.actorType !== "npc" && actor.actorType !== "hazard") {
+      try {
+        actor.system = PrepareData.prepareActorData(actor).system;
+      } catch (error) {
+        // A malformed sheet must never block the duration tick.
+      }
+    }
+
+    this._emitDirectoriesUpdate();
+    this._emitActorUpdate({
+      sessionId: this.id,
+      actorId: actor.id,
+      actor: clonePlainData(actor),
+    });
+    this._scheduleSave();
+
+    const name = actor.name || combatant.name || actorId;
+    const messages = [];
+    for (const expired of tick.expiredEffects) {
+      messages.push(
+        this._appendSystemChat({
+          text: "",
+          visibility: "public",
+          card: {
+            type: "effect-expired",
+            name: name,
+            effectName: expired.name,
+          },
+        }),
+      );
+    }
+    return { tick: tick, messages: messages };
+  }
+
+  /**
+   * Phase 11.4: resolve Fast Healing / Regeneration for the combatant whose
+   * turn is starting. Only the linked directory actor is touched; the highest
+   * active rule wins and the tick is skipped for dead creatures and for a
+   * fast-healing creature already at 0 HP.
+   */
+  _triggerStartOfTurnFastHealing(combatant) {
+    if (!combatant || typeof combatant !== "object") {
+      return null;
+    }
+    const actorId =
+      typeof combatant.actorId === "string" && combatant.actorId.trim() !== ""
+        ? combatant.actorId.trim()
+        : null;
+    if (!actorId) {
+      return null;
+    }
+    const actor = this.directories.actors.entries.find(function (entry) {
+      return entry && entry.id === actorId;
+    });
+    if (!actor || !actor.system) {
+      return null;
+    }
+
+    const tick = CritsShieldFastHealing.resolveStartOfTurnFastHealing({
+      actor: actor,
+    });
+    if (!tick.applied) {
+      return null;
+    }
+
+    const hp = actor.system.attributes && actor.system.attributes.hp;
+    if (!hp || !Number.isFinite(Number(hp.max))) {
+      return null;
+    }
+    hp.value = tick.nextHp;
+    if (
+      actor.system.derived &&
+      typeof actor.system.derived === "object" &&
+      actor.system.derived.hp &&
+      typeof actor.system.derived.hp === "object"
+    ) {
+      actor.system.derived.hp.value = tick.nextHp;
+      actor.system.derived.hp.max = Number(hp.max);
+    }
+    if (Number.isFinite(Number(combatant.currentHP))) {
+      combatant.currentHP = tick.nextHp;
+    }
+
+    this._emitDirectoriesUpdate();
+    this._emitActorUpdate({
+      sessionId: this.id,
+      actorId: actor.id,
+      actor: clonePlainData(actor),
+    });
+    this._scheduleSave();
+
+    const name = actor.name || combatant.name || actorId;
+    const label =
+      tick.type === "regeneration" ? "Регенерация" : "Быстрое исцеление";
+    return this._appendSystemChat({
+      text:
+        "💚 " +
+        label +
+        ": " +
+        name +
+        " восстанавливает +" +
+        tick.healed +
+        " ХП",
+      visibility: "public",
+      card: {
+        type: "fast-healing",
+        actorId: actorId,
+        name: name,
+        healed: tick.healed,
+        previousHp: tick.previousHp,
+        nextHp: tick.nextHp,
+        maxHp: tick.maxHp,
+        fastHealingType: tick.type,
+      },
+    });
+  }
+
+  /**
+   * Phase 9.1: post the Recovery Check reminder for the incoming combatant.
+   * Only a combatant that is at 0 HP with Dying > 0 needs the card; Dead and
+   * stable creatures are skipped.
+   */
+  _triggerDyingRecoveryReminder(combatant) {
+    if (!combatant || typeof combatant !== "object") {
+      return null;
+    }
+    const actorId =
+      typeof combatant.actorId === "string" && combatant.actorId.trim() !== ""
+        ? combatant.actorId.trim()
+        : null;
+    if (!actorId) {
+      return null;
+    }
+    const actor = this.directories.actors.entries.find(
+      (entry) => entry && entry.id === actorId,
+    );
+    if (!actor || !actor.system) {
+      return null;
+    }
+    const state = PrepareData.readDyingState(actor.system);
+    if (state.dying <= 0 || state.dead) {
+      return null;
+    }
+    const hpValue = Number(
+      actor.system.attributes && actor.system.attributes.hp
+        ? actor.system.attributes.hp.value
+        : 0,
+    );
+    if (Number.isFinite(hpValue) && hpValue > 0) {
+      return null;
+    }
+    const name = actor.name || combatant.name || actorId;
+    const dc = DyingAndRecovery.getRecoveryCheckDC(state.dying);
+    return this._appendSystemChat({
+      text:
+        name +
+        ": Умирание " +
+        state.dying +
+        ". Проверка восстановления (КС " +
+        dc +
+        ").",
+      visibility: "public",
+      card: {
+        type: "recovery-reminder",
+        actorId: actorId,
+        name: name,
+        dying: state.dying,
+        wounded: state.wounded,
+        doomed: state.doomed,
+        dc: dc,
+      },
+    });
+  }
+
+  /**
+   * Step 7.4: evaluate the active combatant's ground surfaces and post a
+   * hazardous-terrain chat card (with rolled damage metadata) when needed.
+   * Flying combatants (elevation > 0) and non-hazardous zones are ignored.
+   */
+  _triggerStartOfTurnSurfaceHazard(combatant) {
+    if (!combatant || typeof combatant !== "object") {
+      return null;
+    }
+    const sceneId =
+      typeof combatant.sceneId === "string" && combatant.sceneId !== ""
+        ? combatant.sceneId
+        : this.activeSceneId;
+    const canvas = this.getSceneCanvas(sceneId);
+    const surfaces = Array.isArray(canvas.surfaces) ? canvas.surfaces : [];
+    if (surfaces.length === 0) {
+      return null;
+    }
+    const settings = this.getSceneSettings(sceneId);
+    const { hazardousSurfaces } = SurfacesAndAuras.getSurfacesUnderToken({
+      token: {
+        gridX: Number(combatant.x) || 0,
+        gridY: Number(combatant.y) || 0,
+        size: combatant.size || "med",
+        elevation: Number(combatant.elevation) || 0,
+      },
+      surfaces: surfaces,
+      gridSize: settings.gridSize,
+    });
+    if (hazardousSurfaces.length === 0) {
+      return null;
+    }
+
+    let total = 0;
+    let type = "untyped";
+    const surfaceIds = [];
+    for (const surface of hazardousSurfaces) {
+      const formula =
+        typeof surface.damageFormula === "string" && surface.damageFormula.trim()
+          ? surface.damageFormula.trim()
+          : "1d6";
+      let roll = null;
+      try {
+        roll = Damage.rollDamage({ formula: formula });
+      } catch (error) {
+        roll = { total: 0 };
+      }
+      total += Math.max(0, Number(roll.total) || 0);
+      type =
+        typeof surface.damageType === "string" && surface.damageType !== ""
+          ? surface.damageType
+          : "untyped";
+      if (typeof surface.id === "string") {
+        surfaceIds.push(surface.id);
+      }
+    }
+    if (total <= 0) {
+      return null;
+    }
+
+    return this._appendSystemChat({
+      text: "",
+      visibility: "public",
+      card: {
+        type: "surface-hazard",
+        name: combatant.name || null,
+        damageType: type,
+        surfaceIds: surfaceIds,
+      },
+      damage: { total: total, type: type, traits: [] },
+    });
+  }
+
+  /**
+   * Append a system-authored chat message (hazards). The normal chat pipeline
+   * requires a member, but turn-driven terrain is owned by the room.
+   */
+  _appendSystemChat(data) {
+    const input = data !== null && typeof data === "object" ? data : {};
+    const message = {
+      id: "chat-" + (this._chatSequence + 1),
+      timestamp: new Date().toISOString(),
+      author: {
+        id: "system",
+        name: "Система",
+        color: "#f2c94c",
+        role: "gm",
+        characterId: null,
+        characterName: null,
+        avatar: null,
+      },
+      text: typeof input.text === "string" ? input.text.trim() : "",
+      image: null,
+      visibility: normalizeChatVisibility(input.visibility || "public"),
+      card: normalizeChatCard(input.card),
+      damage: normalizeChatDamage(input.damage, null, input.card),
+      save: null,
+      dice: null,
+      rollData: null,
+    };
+    this._chatSequence += 1;
+    this.chatLog.push(message);
+    this._scheduleSave();
+    return cloneChatMessage(message);
   }
 
   /**
@@ -2752,7 +5386,14 @@ class EncounterSession {
       order: encounter.getOrder(),
       kind: "previous",
     });
-    return { active: active, round: encounter.round, index: index };
+    // Step 7.4: rewinding also enters the combatant's turn, so hazardous
+    // terrain is evaluated here as well.
+    const hazardMessage = this._triggerStartOfTurnSurfaceHazard(active);
+    const result = { active: active, round: encounter.round, index: index };
+    if (hazardMessage) {
+      result.surfaceHazard = hazardMessage;
+    }
+    return result;
   }
 
   /** Advance until the round counter changes (or the encounter ends). */
@@ -3468,6 +6109,9 @@ class EncounterSession {
       activeSceneId: this.activeSceneId,
       sceneCanvas: this.getSceneCanvas(this.activeSceneId),
       scene: this.getSceneSettings(this.activeSceneId),
+      // Step 7.1: per-player token targeting, used by the canvas reticle and by
+      // attack rolls from the sheet/hotbar.
+      targetsByUser: this.getTargetsByUser(),
       // Step 5.3/5.4: encoded per-actor fog textures of the active scene.
       sceneFogExploration: this.getSceneFogCollection(this.activeSceneId),
     };

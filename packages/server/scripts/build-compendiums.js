@@ -34,6 +34,14 @@ const CATEGORY_TRANSLATION_ALIASES = Object.freeze({
   equipment: ["pf2e.equipment-srd.json"],
   feats: ["pf2e.feats-srd.json", "pf2e.classfeatures.json", "pf2e.ancestryfeatures.json"],
   actions: ["pf2e.actionspf2e.json", "pf2e.adventure-specific-actions.json"],
+  monsters: ["pf2e.hazards.json"],
+  effects: [
+    "pf2e.spell-effects.json",
+    "pf2e.feat-effects.json",
+    "pf2e.equipment-effects.json",
+    "pf2e.consumable-effects.json",
+    "pf2e.other-effects.json",
+  ],
   ancestries: ["pf2e.ancestries.json"],
   heritages: ["pf2e.heritages.json"],
   backgrounds: ["pf2e.backgrounds.json"],
@@ -55,7 +63,8 @@ const INCLUDED_TYPES = Object.freeze({
     "weapon",
   ]),
   feats: new Set(["feat"]),
-  monsters: new Set(["npc"]),
+  monsters: new Set(["npc", "hazard"]),
+  effects: new Set(["effect"]),
   actions: new Set(["action"]),
   ancestries: new Set(["ancestry"]),
   heritages: new Set(["heritage"]),
@@ -83,6 +92,11 @@ const CATEGORY_CONFIG = Object.freeze({
     label: "Monsters",
     packs: resolveMonsterSourceDirectories(),
     includeTypes: INCLUDED_TYPES.monsters,
+  },
+  effects: {
+    label: "Effects",
+    packs: ["spell-effects", "feat-effects", "equipment-effects", "consumable-effects", "other-effects"],
+    includeTypes: INCLUDED_TYPES.effects,
   },
   actions: {
     label: "Actions",
@@ -183,7 +197,7 @@ function resolveMonsterSourceDirectories() {
   const pattern = process.env.PF2E_ALL_BESTIARIES === "1" ? allBestiaryPattern : corePattern;
 
   return allDirectories.filter(function (name) {
-    return pattern.test(name);
+    return pattern.test(name) || /hazards?/i.test(name);
   }).sort(function (a, b) {
     return a.localeCompare(b);
   });
@@ -261,69 +275,10 @@ function decodeHtmlEntities(text) {
 function stripFoundryEnrichers(text) {
   let value = String(text);
 
-  // @UUID[Compendium.pf2e.conditionitems.Item.Frightened]{Frightened 1}
-  // @UUID[Compendium.pf2e.actionspf2e.Item.Identify Alchemy]
-  value = value.replace(/@UUID\[([^\]]+)\](?:\{([^}]*)\})?/gi, function (_match, target, label) {
-    if (label !== undefined && label !== "") {
-      return label;
-    }
-    const parts = String(target).split(".");
-    const last = parts[parts.length - 1];
-    return last && last.trim() !== "" ? last : target;
-  });
-
-  // @Damage[2d6[fire]] -> 2d6 fire
-  value = value.replace(
-    /@Damage\[((?:[^\[\]]|\[[^\]]*\])*)\](?:\{([^}]*)\})?/gi,
-    function (_match, formula, label) {
-      return label || formula.replace(/\[([^\]]*)\]/g, " $1");
-    },
-  );
-
-  // @Check[fortitude|dc:22|basic] -> fortitude (DC 22, basic)
-  value = value.replace(/@Check\[([^\]]+)\](?:\{([^}]*)\})?/gi, function (_match, body, label) {
-    if (label !== undefined && label !== "") {
-      return label;
-    }
-    const parts = String(body).split("|");
-    const type = parts[0] || "check";
-    const dc = parts.find(function (part) {
-      return /^dc:/i.test(part);
-    });
-    const basic = parts.some(function (part) {
-      return part.trim().toLowerCase() === "basic";
-    });
-    const details = [];
-    if (dc) {
-      details.push("DC " + dc.slice(3));
-    }
-    if (basic) {
-      details.push("basic");
-    }
-    return type + (details.length > 0 ? " (" + details.join(", ") + ")" : "");
-  });
-
   // @Localize[PF2E.NPC.Abilities.Glossary.Telepathy] -> Telepathy
   value = value.replace(/@Localize\[([^\]]+)\]/gi, function (_match, key) {
     const parts = String(key).split(".");
     return parts[parts.length - 1] || key;
-  });
-
-  // @Template[type:burst|distance:15] -> 15-foot burst
-  value = value.replace(/@Template\[([^\]]*)\](?:\{([^}]*)\})?/gi, function (_match, body, label) {
-    if (label !== undefined && label !== "") {
-      return label;
-    }
-    const parameters = Object.create(null);
-    for (const part of String(body).split("|")) {
-      const separator = part.indexOf(":");
-      if (separator !== -1) {
-        parameters[part.slice(0, separator).trim()] = part.slice(separator + 1).trim();
-      }
-    }
-    const type = parameters.type || "area";
-    const distance = parameters.distance || parameters.radius || parameters.width;
-    return distance ? distance + "-foot " + type : type;
   });
 
   // @Embed[Compendium.pf2e.classfeatures.Item.PoclGJ7BCEyIuqJe inline]
@@ -348,7 +303,7 @@ function stripFoundryEnrichers(text) {
 
   // Generic fallback for any remaining Foundry enricher.
   value = value.replace(
-    /@([A-Za-z]+)\[([^\]]*)\](?:\{([^}]*)\})?/g,
+    /@(?!Check\[|Damage\[|UUID\[|Template\[)([A-Za-z]+)\[([^\]]*)\](?:\{([^}]*)\})?/gi,
     function (_match, _kind, target, label) {
       if (label !== undefined && label !== "") {
         return label;
@@ -412,7 +367,19 @@ function cleanDeep(value) {
     const child = value[key];
 
     if (
-      (key === "description" || key === "publicNotes" || key === "blurb" || key === "privateNotes") &&
+      ([
+        "description",
+        "publicNotes",
+        "blurb",
+        "privateNotes",
+        "acDetails",
+        "hpDetails",
+        "saveDetails",
+        "speedDetails",
+        "disable",
+        "routine",
+        "reset",
+      ].includes(key)) &&
       typeof child === "string"
     ) {
       result[key] = cleanHtml(child);
@@ -852,6 +819,13 @@ function translationFileNames(category, config) {
   for (const pack of config.packs || []) {
     names.add("pf2e." + pack + ".json");
   }
+  if (category === "monsters" && fs.existsSync(TRANSLATIONS_PACKS_DIR)) {
+    for (const fileName of fs.readdirSync(TRANSLATIONS_PACKS_DIR)) {
+      if (/^pf2e\..*hazards?.*\.json$/i.test(fileName)) {
+        names.add(fileName);
+      }
+    }
+  }
   names.add("pf2e." + category + ".json");
   names.add("pf2e." + category + "-srd.json");
   return Array.from(names);
@@ -926,7 +900,26 @@ function loadCategoryTranslations(category, config) {
         // The English compendium stores readable text, not HTML, so the
         // translated description is normalized the same way.
         description: readTranslatedDescription(translated),
+        items: translated.items && typeof translated.items === "object"
+          ? translated.items
+          : null,
       };
+      for (const field of [
+        "publicNotes",
+        "blurb",
+        "acDetails",
+        "hpDetails",
+        "saveDetails",
+        "speedDetails",
+        "disable",
+        "routine",
+        "reset",
+        "tokenName",
+      ]) {
+        if (translated[field] !== undefined) {
+          record[field] = translated[field];
+        }
+      }
       byName.set(englishName, record);
       packMap.set(englishName, record);
     }
@@ -941,17 +934,124 @@ function loadCategoryTranslations(category, config) {
   };
 }
 
+const GLOBAL_GLOSSARY_FILES = Object.freeze([
+  "pf2e.bestiary-ability-glossary-srd.json",
+  "pf2e.actionspf2e.json",
+  "pf2e.equipment-srd.json",
+  "pf2e.spells-srd.json",
+  "pf2e.feats-srd.json",
+]);
+
+/** Load shared Babele names/descriptions used by embedded NPC documents. */
+function loadGlobalEmbeddedGlossary() {
+  const glossary = new Map();
+  for (const fileName of GLOBAL_GLOSSARY_FILES) {
+    const entries = readTranslationEntries(fileName);
+    if (!entries) {
+      continue;
+    }
+    for (const englishName of Object.keys(entries)) {
+      const translated = entries[englishName];
+      if (!translated || typeof translated !== "object") {
+        continue;
+      }
+      const record = {
+        name:
+          typeof translated.name === "string" && translated.name.trim() !== ""
+            ? translated.name
+            : null,
+        description: readTranslatedDescription(translated),
+      };
+      // Earlier glossary sources are more specific; don't let generic actions
+      // or equipment overwrite a bestiary ability with the same English name.
+      if (!glossary.has(englishName)) {
+        glossary.set(englishName, record);
+      }
+      const normalized = normalizeEmbeddedName(englishName).base;
+      if (normalized && !glossary.has(normalized)) {
+        glossary.set(normalized, record);
+      }
+    }
+  }
+  return glossary;
+}
+
+function normalizeEmbeddedName(value) {
+  const name = String(value || "").trim();
+  const suffixMatch = /(\s*\([^)]*\d+[^)]*\)\s*)$/.exec(name);
+  return {
+    base: (suffixMatch ? name.slice(0, suffixMatch.index) : name).trim(),
+    suffix: suffixMatch ? suffixMatch[1] : "",
+  };
+}
+
+function lookupEmbeddedTranslation(source, entries, globalGlossary) {
+  const sourceName = source && typeof source.name === "string" ? source.name : "";
+  const normalizedName = normalizeEmbeddedName(sourceName).base;
+  const ids = source && typeof source === "object"
+    ? [source._id, source.id].filter((id) => id !== undefined && id !== null).map(String)
+    : [];
+  // Babele's documented embedded map is name-keyed; ID keys are supported as
+  // a fallback for packs that use stable embedded ids.
+  for (const candidate of [sourceName, ...ids, normalizedName]) {
+    if (candidate && entries && Object.prototype.hasOwnProperty.call(entries, candidate)) {
+      return { record: entries[candidate], matchedName: candidate };
+    }
+  }
+  for (const candidate of [sourceName, normalizedName]) {
+    if (candidate && globalGlossary && globalGlossary.has(candidate)) {
+      return { record: globalGlossary.get(candidate), matchedName: candidate };
+    }
+  }
+  return null;
+}
+
+function applyEmbeddedTranslation(sub, record) {
+  if (!sub || !record) {
+    return false;
+  }
+  const sourceName = String(sub.name || "");
+  const { suffix } = normalizeEmbeddedName(sourceName);
+  if (record.name) {
+    const translatedName = String(record.name);
+    // Keep numerical reach/range suffixes when the glossary only has the
+    // unsuffixed ability name (e.g. "Breath Weapon (30 feet)").
+    sub.name = suffix && !/\d+[^)]*\)\s*$/.test(translatedName)
+      ? translatedName + suffix
+      : translatedName;
+  }
+  const description = readTranslatedDescription(record);
+  if (description) {
+    const text = cleanHtml(description);
+    sub.description = text;
+    sub.system = sub.system && typeof sub.system === "object" ? sub.system : {};
+    sub.system.description =
+      sub.system.description && typeof sub.system.description === "object"
+        ? Object.assign({}, sub.system.description, { value: text })
+        : { value: text };
+  }
+  return Boolean(record.name || description);
+}
+
+function cleanTranslatedText(value) {
+  if (typeof value === "string") {
+    return cleanHtml(value);
+  }
+  if (value && typeof value === "object" && typeof value.value === "string") {
+    return Object.assign({}, value, { value: cleanHtml(value.value) });
+  }
+  return value;
+}
+
 /**
  * Deep-copy the English items and replace names/descriptions when the Babele
  * translation uses the original English name as its key.
  */
-function translateItems(items, translations) {
+function translateItems(items, translations, globalGlossary) {
   const translatedItems = JSON.parse(JSON.stringify(items));
-  if (!translations || translations.loadedFiles.length === 0) {
-    return { items: translatedItems, translated: 0 };
-  }
-
+  const glossary = globalGlossary || new Map();
   let translated = 0;
+  let embeddedTranslated = 0;
   for (const item of translatedItems) {
     const sourcePack = item.source && item.source.pack ? item.source.pack : null;
     const packMap = sourcePack ? translations.byPack.get(sourcePack) : null;
@@ -959,27 +1059,85 @@ function translateItems(items, translations) {
       (packMap && packMap.get(item.name)) ||
       translations.byName.get(item.name) ||
       null;
-    if (!entry) {
+    if (entry) {
+      if (entry.name) {
+        item.name = entry.name;
+      }
+      if (entry.description) {
+        const text = cleanHtml(entry.description);
+        item.description = text;
+        item.system =
+          item.system && typeof item.system === "object" ? item.system : {};
+        item.system.description =
+          item.system.description && typeof item.system.description === "object"
+            ? Object.assign({}, item.system.description, { value: text })
+            : { value: text };
+      }
+      translated += 1;
+    }
+
+    if (item.type !== "npc" && item.type !== "hazard") {
       continue;
     }
+    const details = item.system && item.system.details;
+    if (entry && details && typeof details === "object") {
+      const translatedDetails = entry.details || entry.system?.details || {};
+      for (const field of [
+        "publicNotes",
+        "blurb",
+        "acDetails",
+        "hpDetails",
+        "saveDetails",
+        "speedDetails",
+        "disable",
+        "routine",
+        "reset",
+        "tokenName",
+      ]) {
+        const value = entry[field] !== undefined ? entry[field] : translatedDetails[field];
+        if (value !== undefined) {
+          details[field] = cleanTranslatedText(value);
+        }
+      }
+      if (entry.tokenName !== undefined || translatedDetails.tokenName !== undefined) {
+        item.tokenName = cleanTranslatedText(
+          entry.tokenName !== undefined ? entry.tokenName : translatedDetails.tokenName,
+        );
+      }
+      if (entry.description) {
+        const text = cleanHtml(entry.description);
+        if (item.type === "npc" && details.publicNotes) {
+          details.publicNotes = text;
+        } else if (item.type === "hazard" && details.description) {
+          details.description = text;
+        }
+      }
+    }
 
-    if (entry.name) {
-      item.name = entry.name;
+    const embeddedItems = Array.isArray(item.items) ? item.items : [];
+    let translatedEmbedded = 0;
+    for (const sub of embeddedItems) {
+      if (!sub || typeof sub !== "object") {
+        continue;
+      }
+      const local = entry && entry.items && typeof entry.items === "object"
+        ? entry.items
+        : null;
+      const found = lookupEmbeddedTranslation(sub, local, glossary);
+      if (found && applyEmbeddedTranslation(sub, found.record)) {
+        translatedEmbedded += 1;
+      }
     }
-    if (entry.description) {
-      const text = cleanHtml(entry.description);
-      item.description = text;
-      item.system =
-        item.system && typeof item.system === "object" ? item.system : {};
-      item.system.description =
-        item.system.description && typeof item.system.description === "object"
-          ? Object.assign({}, item.system.description, { value: text })
-          : { value: text };
+    if (translatedEmbedded > 0) {
+      embeddedTranslated += translatedEmbedded;
     }
-    translated += 1;
   }
 
-  return { items: translatedItems, translated: translated };
+  return {
+    items: translatedItems,
+    translated: translated,
+    embeddedTranslated: embeddedTranslated,
+  };
 }
 
 // ---------------------------------------------------------------------- build
@@ -1131,8 +1289,10 @@ function writeCategory(category, stat) {
   stat.indexBytes = writeJson(stat.indexPath, stat.items.map(makeIndexEntry));
 
   const translations = loadCategoryTranslations(category, CATEGORY_CONFIG[category]);
-  const russian = translateItems(stat.items, translations);
+  const globalGlossary = category === "monsters" ? loadGlobalEmbeddedGlossary() : null;
+  const russian = translateItems(stat.items, translations, globalGlossary);
   stat.translatedCount = russian.translated;
+  stat.embeddedTranslatedCount = russian.embeddedTranslated;
   stat.translationFiles = translations.loadedFiles;
   stat.ruFullBytes = writeJson(stat.ruFullPath, russian.items);
   stat.ruIndexBytes = writeJson(
@@ -1160,6 +1320,7 @@ function writeCategory(category, stat) {
     ruFullBytes: stat.ruFullBytes,
     ruIndexBytes: stat.ruIndexBytes,
     translatedCount: stat.translatedCount,
+    embeddedTranslatedCount: stat.embeddedTranslatedCount,
     translationFiles: stat.translationFiles,
     fullPath: stat.fullPath,
     indexPath: stat.indexPath,
@@ -1304,6 +1465,9 @@ function printReport(report) {
         stat.translatedCount +
         " / " +
         stat.count +
+        (stat.embeddedTranslatedCount
+          ? " | embedded=" + stat.embeddedTranslatedCount
+          : "") +
         " via " +
         (stat.translationFiles.length > 0
           ? stat.translationFiles.join(", ")
@@ -1428,6 +1592,7 @@ module.exports = {
   readTraits,
   readLevel,
   loadCategoryTranslations,
+  loadGlobalEmbeddedGlossary,
   translateItems,
   CATEGORY_CONFIG,
   PACKS_ROOT,

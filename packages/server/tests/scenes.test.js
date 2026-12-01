@@ -113,6 +113,8 @@ test("activateScene broadcasts the scene id and an empty canvas", function () {
     drawings: [],
     lights: [],
     tokens: [],
+    surfaces: [],
+    templates: [],
   });
   const activation = events.find(function (event) {
     return event.type === "room:scene-activated";
@@ -264,6 +266,8 @@ test("WebSocket scene activation and canvas updates broadcast to the room", asyn
       drawings: [],
       lights: [],
       tokens: [],
+      surfaces: [],
+      templates: [],
     });
 
     // Step 6.3: the GM saves scene settings; every client receives the updated
@@ -350,7 +354,7 @@ test("scene settings store background image, grid size and outside colour", func
 
   const defaults = session.getSceneSettings(scene.id);
   assert.equal(defaults.gridSize, 100);
-  assert.equal(defaults.backgroundColor, "#12151c");
+  assert.equal(defaults.backgroundColor, "#0b0d11");
   assert.equal(defaults.img, null);
 
   const events = [];
@@ -388,7 +392,7 @@ test("scene settings store background image, grid size and outside colour", func
   });
   const clamped = session.getSceneSettings(scene.id);
   assert.equal(clamped.gridSize, 400);
-  assert.equal(clamped.backgroundColor, "#12151c");
+  assert.equal(clamped.backgroundColor, "#0b0d11");
 });
 
 test("scene activation and snapshot include the saved settings", function () {

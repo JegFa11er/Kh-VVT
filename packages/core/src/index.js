@@ -41,14 +41,31 @@ const Actions = {
 };
 
 const Rules = {
+  AdvancedMechanics: require("./Core/Rules/advanced-mechanics.js"),
   Afflictions: require("./Core/Rules/afflictions.js"),
+  AttackResolution: require("./Core/Rules/attack-resolution.js"),
+  BasicActions: require("./Core/Rules/basic-actions.js"),
   Checks: require("./Core/Rules/checks.js"),
+  CritsShieldFastHealing: require("./Core/Rules/crits-shield-fasthealing.js"),
   Damage: require("./Core/Rules/damage.js"),
+  DamageAndAlterations: require("./Core/Rules/damage-and-alterations.js"),
+  DamageApplication: require("./Core/Rules/damage-application.js"),
+  DyingAndRecovery: require("./Core/Rules/dying-and-recovery.js"),
+  EffectDuration: require("./Core/Rules/effect-duration.js"),
+  EndOfTurnAndRolls: require("./Core/Rules/end-of-turn-and-rolls.js"),
+  HeroPointsAndRest: require("./Core/Rules/hero-points-and-rest.js"),
   IWR: require("./Core/Rules/iwr.js"),
+  LinkedEffects: require("./Core/Rules/linked-effects.js"),
   Map: require("./Core/Rules/map.js"),
+  MeasuredTemplates: require("./Core/Rules/measured-templates.js"),
   Modifiers: require("./Core/Rules/modifiers.js"),
+  RuleElementsAdvanced: require("./Core/Rules/rule-elements-advanced.js"),
+  RuleElementsExt: require("./Core/Rules/rule-elements-ext.js"),
   Size: require("./Core/Rules/size.js"),
   Spells: require("./Core/Rules/spells.js"),
+  SurfacesAndAuras: require("./Core/Rules/surfaces-and-auras.js"),
+  TacticalPosition: require("./Core/Rules/tactical-position.js"),
+  TokenVision: require("./Core/Rules/token-vision.js"),
   WeaponTraits: require("./Core/Rules/weapon-traits.js"),
 };
 
@@ -76,6 +93,7 @@ const State = {
 
 const Actor = {
   PrepareData: require("./actor/prepare-data.js"),
+  NpcStatblock: require("./actor/npc-statblock.js"),
 };
 
 module.exports = {

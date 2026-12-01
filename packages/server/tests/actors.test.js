@@ -232,6 +232,102 @@ test("actor sheets survive saveToDisk/loadFromDisk", async function () {
   }
 });
 
+test("createDirectoryEntry preserves imported NPC system/items and hazard type", function () {
+  const session = new EncounterSession({ id: "actor-import" });
+  session.addMember({ id: "gm-1", role: "gm" });
+
+  const npc = session.createDirectoryEntry("actors", {
+    name: "Aapoph Granitescale",
+    actorType: "npc",
+    level: 6,
+    img: "systems/pf2e/icons/default-icons/npc.svg",
+    system: {
+      details: {
+        level: { value: 6 },
+        languages: { value: ["aklo", "common"] },
+        publicNotes: "Imported from the Bestiary.",
+      },
+      traits: { rarity: "common", size: { value: "med" }, value: ["humanoid"] },
+      attributes: {
+        ac: { value: 24 },
+        hp: { value: 120, max: 120, temp: 0 },
+        resistances: [{ type: "poison", value: 5 }],
+        speed: { value: 25, otherSpeeds: [] },
+      },
+      saves: {
+        fortitude: { value: 16 },
+        reflex: { value: 14 },
+        will: { value: 11 },
+      },
+      skills: { athletics: { base: 15 } },
+    },
+    items: [
+      {
+        _id: "strike-1",
+        name: "Longspear",
+        type: "melee",
+        system: {
+          bonus: { value: 17 },
+          traits: { value: ["reach"] },
+          damageRolls: {
+            a: { damage: "1d8+11", damageType: "piercing" },
+          },
+        },
+      },
+      {
+        _id: "ability-1",
+        name: "Reactive Strike",
+        type: "action",
+        system: { actionType: { value: "reaction" } },
+      },
+    ],
+  });
+
+  assert.equal(npc.actorType, "npc");
+  assert.equal(npc.level, 6);
+  assert.equal(npc.system.details.level.value, 6);
+  assert.equal(npc.system.attributes.ac.value, 24);
+  assert.equal(npc.items.length, 2);
+  assert.equal(npc.items[0].type, "melee");
+  assert.equal(npc.items[0].system.damageRolls.a.damage, "1d8+11");
+  assert.equal(npc.items[1].system.actionType.value, "reaction");
+
+  const hazard = session.createDirectoryEntry("actors", {
+    name: "Poisoned Dart Gallery",
+    actorType: "hazard",
+    level: 2,
+    system: {
+      details: {
+        level: { value: 2 },
+        isComplex: true,
+        disable: "Thievery DC 18",
+        routine: "Fire a dart.",
+        reset: "After 1 hour.",
+      },
+      attributes: {
+        ac: { value: 18 },
+        hp: { value: 30, max: 30, temp: 0 },
+        hardness: 8,
+        stealth: { value: 5 },
+      },
+    },
+    items: [],
+  });
+
+  assert.equal(hazard.actorType, "hazard");
+  assert.equal(hazard.level, 2);
+  assert.equal(hazard.system.attributes.hardness, 8);
+
+  const stored = session.getDirectories().actors.entries.find(function (entry) {
+    return entry.id === npc.id;
+  });
+  assert.equal(stored.items.length, 2);
+  assert.deepEqual(stored.items[0].system.damageRolls.a, {
+    damage: "1d8+11",
+    damageType: "piercing",
+  });
+});
+
 test("deleteDirectoryEntry removes an actor and rejects unknown ids", function () {
   const session = new EncounterSession({ id: "actor-delete" });
   session.addMember({ id: "gm-1", role: "gm" });

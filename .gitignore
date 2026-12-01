@@ -8,25 +8,26 @@ packages/server/data/uploads/*
 packages/server/data/session.json
 packages/server/data/session.json.tmp
 
-# Зависимости и сборка
+# пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅ пїЅпїЅпїЅпїЅпїЅпїЅ
 node_modules/
 dist/
 .vite/
 
-# Сгенерированные базы компендиумов (пересобираются через npm run build:data)
+# пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ (пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅ npm run build:data)
 packages/server/data/compendiums/*.json
+!packages/server/data/compendiums/effects*.json
 
-# Локальная сессия, автосейвы и загруженные картинки
+# пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅ, пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ
 packages/server/data/session.json
 packages/server/data/session.json.tmp
 packages/server/data/uploads/*
 !packages/server/data/uploads/.gitkeep
 
-# Будущие иконки из Foundry
+# пїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅ Foundry
 packages/client/public/icons/
 packages/client/public/systems/
 
-# Логи и ОС
+# пїЅпїЅпїЅпїЅ пїЅ пїЅпїЅ
 *.log
 .DS_Store
 Thumbs.db

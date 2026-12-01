@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { useTranslation } from "./i18n.js";
 import { promptText } from "./overlays/dialog-service.js";
+import UiIcon from "./icons/UiIcon.jsx";
 
 const FORMAT_OPTIONS = [
   { value: "p", labelKey: "PF2E.Platform.Editor.NormalText", fallback: "Normal text" },
@@ -261,7 +262,7 @@ export default function RichTextEditor({
           onClick={insertImage}
           disabled={disabled}
         >
-          🖼
+          <UiIcon name="image" size={14} />
         </button>
         <button
           type="button"
@@ -273,7 +274,7 @@ export default function RichTextEditor({
           onClick={clearFormatting}
           disabled={disabled}
         >
-          🧹
+          <UiIcon name="trash" size={14} />
         </button>
 
         {showSaveButton ? (
@@ -287,7 +288,7 @@ export default function RichTextEditor({
             }}
             disabled={disabled}
           >
-            {saveLabel || t("PF2E.Platform.Editor.Save", "💾 Save")}
+            {saveLabel || t("PF2E.Platform.Editor.Save", "Save")}
           </button>
         ) : null}
       </div>

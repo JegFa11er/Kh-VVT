@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 
 import { useTranslation } from "../i18n.js";
 import { useStore } from "../StoreContext.jsx";
+import UiIcon from "../icons/UiIcon.jsx";
 
 function initiativeSummary(combatant) {
   if (combatant.initiative === null || combatant.initiative === undefined) {
@@ -165,7 +166,7 @@ export default function CombatTracker() {
       {!encounter ? (
         <div className="combat-tracker__empty">
           <div className="combat-tracker__empty-icon" aria-hidden="true">
-            🛡️
+            <UiIcon name="shield" size={15} />
           </div>
           <p>
             {t(

@@ -20,7 +20,7 @@ function messageExcerpt(message) {
     return message.text.trim();
   }
   if (message.image) {
-    return "🖼 Изображение";
+    return "Изображение";
   }
   return "Новое сообщение";
 }
@@ -125,9 +125,20 @@ export default function ChatToasts({ active, collapsed, onOpenChat }) {
     return null;
   }
 
+  // With column-reverse, the first DOM child sits nearest the bottom edge.
+  // Reverse the list only in collapsed mode so the newest toast is nearest the
+  // quick input and older messages are pushed upward.
+  const visibleToasts = collapsed ? [...toasts].reverse() : toasts;
+
   return (
-    <div className="chat-toasts" role="status" aria-live="polite">
-      {toasts.map((toast) => (
+    <div
+      className={
+        "chat-toasts" + (collapsed ? " chat-toasts--collapsed" : "")
+      }
+      role="status"
+      aria-live="polite"
+    >
+      {visibleToasts.map((toast) => (
         <button
           key={toast.id}
           type="button"

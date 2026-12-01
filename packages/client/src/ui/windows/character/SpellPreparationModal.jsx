@@ -1,8 +1,21 @@
 import { useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 
-import { SPELL_RANKS, iwrLabel, signed } from "./character-data.js";
+import {
+  formatMessage,
+  t as translate,
+  useTranslation,
+} from "../../i18n.js";
+import {
+  SPELL_RANKS,
+  iwrLabel,
+  signed,
+  spellcastingEntryDisplayName,
+} from "./character-data.js";
 import { setPreparedSpellDragData } from "./spell-drag.js";
+import { handleIconError, resolveIconPath } from "../../icon-resolver.js";
+import UiIcon from "../../icons/UiIcon.jsx";
+import useWindowShade from "../useWindowShade.js";
 
 function spellRankValue(spell) {
   const raw = spell && spell.rank !== undefined ? spell.rank : spell && spell.level;
@@ -12,11 +25,15 @@ function spellRankValue(spell) {
 
 export function spellRankLabel(rank) {
   if (rank === 0 || rank === "cantrip") {
-    return "Чары";
+    return translate("PF2E.Platform.Sheet.SpellRankCantrip", "Cantrip");
   }
+  const entry = SPELL_RANKS.find((value) => value.value === String(rank));
   return (
-    SPELL_RANKS.find((entry) => entry.value === String(rank))?.label ||
-    rank + "-й круг"
+    (entry && translate(entry.labelKey, entry.label)) ||
+    formatMessage(
+      translate("PF2E.Platform.Sheet.SpellRankDynamic", "Rank {rank}"),
+      { rank },
+    )
   );
 }
 
@@ -60,29 +77,51 @@ export default function SpellPreparationModal({
   editable = false,
   onClose,
 }) {
+  const { shaded, toggleShade, headerDoubleClickProps, headerDragProps } = useWindowShade();
+  const { t, language } = useTranslation();
   const [expandedId, setExpandedId] = useState("");
   const groups = useMemo(() => groupSpells(spells), [spells]);
-  const entryName = (entry && entry.name) || "Набор заклинаний";
+  const entryName =
+    spellcastingEntryDisplayName(entry, language) ||
+    t("PF2E.Platform.Sheet.SpellbookName", "Spellcasting Set");
 
   return createPortal(
     <section
-      className="pf2e-prep-window"
+      className={"pf2e-prep-window" + (shaded ? " is-window-shaded window--shaded" : "")}
       role="dialog"
-      aria-label={"Книга подготовки: " + entryName}
+      aria-label={formatMessage(
+        t("PF2E.Platform.Sheet.PreparationBookAria", "Preparation book: {name}"),
+        { name: entryName },
+      )}
     >
-      <header className="pf2e-prep-window__header">
+      <header className="pf2e-prep-window__header" {...headerDragProps} {...headerDoubleClickProps}>
         <span className="pf2e-prep-window__icon" aria-hidden="true">
-          📖
+          <UiIcon name="book" size={15} />
         </span>
         <div className="pf2e-prep-window__title">
-          <h2>Книга подготовки</h2>
+          <h2>{t("PF2E.Platform.Sheet.PreparationBook", "Preparation Book")}</h2>
           <span>{entryName}</span>
         </div>
         <button
           type="button"
+          className="ui-window__shade"
+          onClick={toggleShade}
+          title={shaded ? "Развернуть окно" : "Свернуть окно"}
+          aria-label={shaded ? "Развернуть окно" : "Свернуть окно"}
+        >
+          <UiIcon name={shaded ? "chevron-down" : "chevron-up"} size={14} />
+        </button>
+        <button
+          type="button"
           className="ui-window__close"
-          title="Закрыть книгу подготовки"
-          aria-label="Закрыть книгу подготовки"
+          title={t(
+            "PF2E.Platform.Sheet.ClosePreparationBook",
+            "Close preparation book",
+          )}
+          aria-label={t(
+            "PF2E.Platform.Sheet.ClosePreparationBook",
+            "Close preparation book",
+          )}
           onClick={onClose}
         >
           ×
@@ -91,16 +130,30 @@ export default function SpellPreparationModal({
 
       <p className="pf2e-prep-window__hint">
         {editable
-          ? "Перетащите заклинание в пустую ячейку соответствующего ранга на листе персонажа."
-          : "Только просмотр: редактирование недоступно."}{" "}
-        Максимальный ранг для уровня {level}: {maxRank}.
+          ? t(
+              "PF2E.Platform.Sheet.PreparationHintEditable",
+              "Drag a spell into an empty slot of the matching rank on the character sheet.",
+            )
+          : t(
+              "PF2E.Platform.Sheet.PreparationHintReadOnly",
+              "View only: editing is unavailable.",
+            )}{" "}
+        {formatMessage(
+          t(
+            "PF2E.Platform.Sheet.PreparationMaxRank",
+            "Maximum rank for level {level}: {maxRank}.",
+          ),
+          { level, maxRank },
+        )}
       </p>
 
       <div className="pf2e-prep-window__body">
         {groups.length === 0 ? (
           <p className="pf2e-empty pf2e-empty--small">
-            В этот набор ещё не добавлено ни одного заклинания. Перетащите
-            заклинание из компендиума на набор.
+            {t(
+              "PF2E.Platform.Sheet.PreparationEmpty",
+              "No spells have been added to this set yet. Drag a spell from the compendium onto the set.",
+            )}
           </p>
         ) : (
           groups.map(([rank, rankSpells]) => (
@@ -108,7 +161,10 @@ export default function SpellPreparationModal({
               <header className="pf2e-prep-rank__header">
                 <span>{spellRankLabel(rank)}</span>
                 <span className="pf2e-prep-rank__count">
-                  {rankSpells.length} шт.
+                  {formatMessage(
+                    t("PF2E.Platform.Sheet.SpellCount", "{count} entries"),
+                    { count: rankSpells.length },
+                  )}
                 </span>
               </header>
               <ol className="pf2e-prep-list">
@@ -140,7 +196,15 @@ export default function SpellPreparationModal({
                     >
                       <span className="pf2e-prep-spell__img" aria-hidden="true">
                         {spell.img ? (
-                          <img src={spell.img} alt="" loading="lazy" />
+                          <img
+                            src={resolveIconPath(spell.img, {
+                              type: "spell",
+                              traits: spell.traits,
+                            })}
+                            alt=""
+                            loading="lazy"
+                            onError={handleIconError}
+                          />
                         ) : (
                           "✦"
                         )}
@@ -148,7 +212,10 @@ export default function SpellPreparationModal({
                       <button
                         type="button"
                         className="pf2e-prep-spell__name"
-                        title="Показать или скрыть описание"
+                        title={t(
+                          "PF2E.Platform.Sheet.ShowDescription",
+                          "Show or hide the description",
+                        )}
                         aria-expanded={expanded}
                         onClick={() =>
                           setExpandedId((current) =>
@@ -160,10 +227,22 @@ export default function SpellPreparationModal({
                       </button>
                       <span className="pf2e-prep-spell__meta">
                         {spell.damageType
-                          ? iwrLabel(spell.damageType)
+                          ? iwrLabel(spell.damageType, language)
                           : attack !== null
-                            ? "атака " + signed(attack)
-                            : "ранг " + rank}
+                            ? formatMessage(
+                                t(
+                                  "PF2E.Platform.Sheet.SpellAttackLower",
+                                  "attack {value}",
+                                ),
+                                { value: signed(attack) },
+                              )
+                            : formatMessage(
+                                t(
+                                  "PF2E.Platform.Sheet.RankLower",
+                                  "rank {rank}",
+                                ),
+                                { rank },
+                              )}
                       </span>
                       <span className="pf2e-prep-spell__grip" aria-hidden="true">
                         ⠿
@@ -171,7 +250,10 @@ export default function SpellPreparationModal({
                       {expanded ? (
                         <p className="pf2e-prep-spell__description">
                           {plainDescription(spell.description) ||
-                            "Описание отсутствует."}
+                            t(
+                              "PF2E.Platform.Sheet.NoDescription",
+                              "No description.",
+                            )}
                         </p>
                       ) : null}
                     </li>
